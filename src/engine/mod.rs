@@ -26,7 +26,8 @@ pub struct ExecutionResult {
     pub max_duration_ms: Option<u128>,
     pub max_memory_kb: Option<u64>,
     pub snapshots_ok: bool,
-    pub outputFields: Option<serde_json::Map<String, Value>>,
+    #[serde(rename = "outputFields")]
+    pub output_fields: Option<serde_json::Map<String, Value>>,
 }
 
 /* ---------------- validation ---------------- */

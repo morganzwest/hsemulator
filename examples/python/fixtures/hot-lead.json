@@ -1,0 +1,9 @@
+{
+  "object": { "objectType": "CONTACT", "objectId": 2001 },
+  "inputFields": {
+    "jobtitle": "Director of Operations",
+    "employees": "250",
+    "page_views": "12"
+  },
+  "portalId": 12345678
+}

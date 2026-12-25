@@ -1,6 +1,5 @@
 use crate::engine::events::ExecutionEvent;
 use crate::promote::promote_inline;
-use crate::types::PromoteRequest;
 use crate::{
     auth::api_key_auth,
     config::Config,

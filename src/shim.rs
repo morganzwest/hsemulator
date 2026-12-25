@@ -14,6 +14,19 @@
 //! Keeping STDOUT clean is critical so the Rust side can safely parse
 //! the final result for assertions, snapshots, and flaky detection.
 
+/// Tag for regular action output (`console.log`, `print`).
+const LOG_PREFIX: &str = "__HSE_LOG__ ";
+
+/// Tag for action error output (`console.error`, `console.warn`).
+pub const ERR_PREFIX: &str = "__HSE_ERR__ ";
+
+/// Remove the internal stream tag from a line of action output.
+pub fn strip_log_prefix(line: &str) -> &str {
+    line.strip_prefix(LOG_PREFIX)
+        .or_else(|| line.strip_prefix(ERR_PREFIX))
+        .unwrap_or(line)
+}
+
 /// Node.js shim (ESM-compatible).
 ///
 /// Usage (internal):
@@ -26,12 +39,18 @@ pub fn node_shim() -> &'static str {
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { format } from "node:util";
+
+// STDOUT is reserved for the final JSON result. Anything the action writes
+// there directly (console.dir, process.stdout.write) is sent to STDERR instead.
+const writeResult = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr);
 
 // Arguments passed by the Rust runner
 const [, , actionFile, eventPath] = process.argv;
 
 function fatal(message, error = null) {
-  process.stdout.write(JSON.stringify({
+  writeResult(JSON.stringify({
     ok: false,
     language: "node",
     callback: null,
@@ -56,18 +75,13 @@ try {
   fatal("Failed to read or parse event.json", e);
 }
 
-// Route logs to STDERR so STDOUT stays clean JSON
-const stderr = console.error;
-const rawStderr = console.error;
-
-console.log = (...args) => {
-  rawStderr("__HSE_LOG__ " + args.join(" "));
+// Tag logs so the runner can tell the streams apart
+const tagged = (tag) => (...args) => {
+  process.stderr.write(tag + " " + format(...args) + "\n");
 };
 
-console.error = (...args) => {
-  rawStderr("__HSE_ERR__ " + args.join(" "));
-};
-
+console.log = console.info = console.debug = tagged("__HSE_LOG__");
+console.error = console.warn = tagged("__HSE_ERR__");
 
 let callbackPayload = null;
 const callback = (payload) => { callbackPayload = payload; };
@@ -110,7 +124,7 @@ try {
   };
 }
 
-process.stdout.write(JSON.stringify({
+writeResult(JSON.stringify({
   ok,
   language: "node",
   callback: callbackPayload,
@@ -184,6 +198,9 @@ def emit_err(line: str):
 
 
 def main():
+    # Keep non-ASCII logs intact when STDERR is a pipe on Windows
+    sys.stderr.reconfigure(encoding="utf-8")
+
     if len(sys.argv) < 3:
         fatal("Usage: python hs_python_runner.py <actionFile.py> <event.json>")
 
@@ -197,9 +214,13 @@ def main():
     except Exception:
         fatal("Failed to read or parse event.json", traceback.format_exc())
 
+    # Capture ALL stdout produced by user code, including at import time
+    stdout_buffer = StringIO()
+
     # Import action module
     try:
-        module = import_python_file(action_file)
+        with redirect_stdout(stdout_buffer):
+            module = import_python_file(action_file)
     except Exception:
         fatal("Failed to load action file", traceback.format_exc())
 
@@ -211,12 +232,7 @@ def main():
     output_fields = None
     error = None
 
-    # Capture ALL stdout produced by user code
-    stdout_buffer = StringIO()
-    old_stdout = sys.stdout
-
     try:
-        sys.stdout = stdout_buffer
         with redirect_stdout(stdout_buffer):
             result = module.main(event)
     except Exception as e:
@@ -226,8 +242,6 @@ def main():
             "message": str(e),
             "stack": traceback.format_exc(),
         }
-    finally:
-        sys.stdout = old_stdout
 
     # Flush captured stdout as structured logs
     captured = stdout_buffer.getvalue()

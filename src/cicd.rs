@@ -116,14 +116,14 @@ targets:
     )
 }
 
-fn default_github_action(_branch: &str) -> String {
+fn default_github_action(branch: &str) -> String {
     format!(
         r#"
 name: hsemulator
 
 on:
   push:
-    branches: [main]
+    branches: ["{branch}"]
 
 jobs:
   test-and-promote:
@@ -160,14 +160,36 @@ jobs:
         shell: bash
         run: ./hsemulator test
         env:
-          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
+          HUBSPOT_TOKEN: ${{{{ secrets.HUBSPOT_TOKEN }}}}
 
       - name: Promote
         shell: bash
         run: ./hsemulator promote production
         env:
-          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
+          HUBSPOT_TOKEN: ${{{{ secrets.HUBSPOT_TOKEN }}}}
 
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_action_uses_requested_branch_and_valid_secret_syntax() {
+        let yaml = default_github_action("release");
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid YAML");
+
+        assert_eq!(parsed["on"]["push"]["branches"][0], "release");
+        assert_eq!(yaml.matches("${{ secrets.HUBSPOT_TOKEN }}").count(), 2);
+    }
+
+    #[test]
+    fn cicd_yaml_is_valid_and_sets_runtime() {
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&default_cicd_yaml("PYTHON39")).expect("valid YAML");
+
+        assert_eq!(parsed["targets"]["production"]["runtime"], "PYTHON39");
+    }
 }

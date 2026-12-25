@@ -51,6 +51,7 @@ impl InlineConfig {
 
 #[derive(Debug, Deserialize)]
 pub struct InlineConfig {
+    #[allow(dead_code)]
     pub version: u32,
 
     pub action: InlineAction,
@@ -91,13 +92,24 @@ pub struct InlineFixture {
     pub source: String,
 }
 
-#[derive(Debug, Deserialize, Default)]
+#[derive(Debug, Deserialize)]
 pub struct InlineRuntime {
     #[serde(default = "default_node")]
     pub node: String,
 
     #[serde(default = "default_python")]
     pub python: String,
+}
+
+// Not derived: a derived Default would leave both names empty when `runtime` is
+// omitted from the request, and the process could not be started.
+impl Default for InlineRuntime {
+    fn default() -> Self {
+        Self {
+            node: default_node(),
+            python: default_python(),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, Default)]

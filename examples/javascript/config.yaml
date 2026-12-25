@@ -1,0 +1,22 @@
+version: 1
+
+action:
+  type: js
+  entry: actions/normalise-contact.js
+
+fixtures:
+  - fixtures/messy-contact.json
+  - fixtures/no-phone.json
+
+assertions:
+  ok:
+    eq: true
+  callback.outputFields.email:
+    regex: "^[^A-Z ]+@[^A-Z ]+$"
+
+snapshots:
+  enabled: true
+
+budgets:
+  duration_ms: 10000
+  memory_mb: 256

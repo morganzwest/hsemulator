@@ -7,9 +7,9 @@ use crate::config::{Assertion, Budgets, Config, Mode, OutputMode};
 use crate::engine;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
 use crate::promote;
-use crate::shim::{node_shim, python_shim};
+use crate::shim::{node_shim, python_shim, strip_log_prefix};
 use crate::snapshot::{compare_snapshot, load_snapshot, snapshot_path, write_snapshot};
-use crate::util::{ensure_dir, read_to_string, snapshot_key};
+use crate::util::{canonical_path, ensure_dir, read_to_string, snapshot_key};
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
@@ -22,7 +22,8 @@ use std::process::Stdio;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use tokio::process::Command as TokioCommand;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::{ChildStderr, Command as TokioCommand};
 
 #[derive(Debug)]
 pub(crate) struct ExecSummary {
@@ -131,11 +132,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             if cfg.watch {
                 execute_with_watch(config, assert).await
             } else {
+                // Simple output already lists failures under each run
+                let list_failures = !matches!(cfg.output.mode, OutputMode::Simple);
                 let summary = execute(cfg, assert).await?;
 
                 if !summary.ok {
-                    for f in &summary.failures {
-                        eprintln!("✖ {}", f);
+                    if list_failures {
+                        for f in &summary.failures {
+                            eprintln!("✖ {}", f);
+                        }
                     }
                     bail!("Run failed");
                 }
@@ -150,7 +155,7 @@ pub async fn run(cli: Cli) -> Result<()> {
 async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
     // If the user explicitly passed a non-default config path, just run that config.
     // If they left it as default `config.yaml`, discover all configs recursively.
-    let configs = if config_arg == PathBuf::from("config.yaml") {
+    let configs = if config_arg == *"config.yaml" {
         discover_configs()?
     } else {
         vec![config_arg]
@@ -307,9 +312,8 @@ pub(crate) async fn execute(cfg: Config, assertion_file: Option<PathBuf>) -> Res
         .as_ref()
         .context("Missing action configuration")?;
 
-    let action_file = PathBuf::from(&action.entry)
-        .canonicalize()
-        .context("Unable to resolve action entry")?;
+    let action_file =
+        canonical_path(Path::new(&action.entry)).context("Unable to resolve action entry")?;
 
     let assertions_override = if let Some(path) = assertion_file {
         Some(load_external_assertions(&path)?)
@@ -408,7 +412,7 @@ pub(crate) async fn execute(cfg: Config, assertion_file: Option<PathBuf>) -> Res
                     if let Err(e) = compare_snapshot(b, &output) {
                         snapshots_ok = false;
                         failures.push(format!(
-                            "Snapshot mismatch ({}): {}",
+                            "Snapshot mismatch ({}):\n{}",
                             snap_path.display(),
                             e
                         ));
@@ -511,14 +515,22 @@ async fn invoke_once(
         .arg(action_file)
         .arg(&event_path)
         .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
+        .stderr(Stdio::piped());
 
     for (k, v) in &cfg.env {
         cmd.env(k, v);
     }
 
     let start = Instant::now();
-    let child = cmd.spawn().context("Failed to spawn runtime")?;
+    let mut child = cmd.spawn().with_context(|| {
+        format!(
+            "Failed to start '{}'. Is it installed and on PATH?",
+            runtime
+        )
+    })?;
+
+    let stderr = child.stderr.take().context("Failed to capture stderr")?;
+    let logs = tokio::spawn(forward_logs(stderr));
 
     let pid = child.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
@@ -530,6 +542,7 @@ async fn invoke_once(
 
     let duration_ms = start.elapsed().as_millis();
     let max_rss_kb = mem.stop_and_take();
+    let _ = logs.await;
 
     let stdout = String::from_utf8(output.stdout).context("stdout not valid UTF-8")?;
     let parsed: Value =
@@ -542,6 +555,18 @@ async fn invoke_once(
             max_rss_kb,
         },
     ))
+}
+
+/// Stream action logs to the terminal as they arrive, without internal tags.
+async fn forward_logs(stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
+
+    while matches!(reader.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
+        let line = String::from_utf8_lossy(&buf);
+        eprintln!("{}", strip_log_prefix(line.trim_end_matches(['\r', '\n'])));
+        buf.clear();
+    }
 }
 
 /* ---------------- utilities ---------------- */
@@ -623,7 +648,7 @@ fn build_output_envelope(ctx: &RenderContext<'_>) -> Value {
     Value::Object(envelope)
 }
 
-fn select_simple_output<'a>(output: &'a Value) -> &'a Value {
+fn select_simple_output(output: &Value) -> &Value {
     if output.get("ok").and_then(|v| v.as_bool()) == Some(false) {
         if let Some(err) = output.get("error") {
             if !err.is_null() {
@@ -685,7 +710,7 @@ fn format_simple_output(ctx: &RenderContext<'_>, use_color: bool) -> Result<Stri
     let mem = ctx
         .metrics
         .max_rss_kb
-        .map(|v| format!("{}kb", v))
+        .map(|kb| format!("{:.1}MB", kb as f64 / 1024.0))
         .unwrap_or_else(|| "n/a".to_string());
     out.push_str(&format!("memory: {}\n", mem));
 
@@ -762,7 +787,10 @@ fn init_scaffold(language: Option<String>) -> Result<()> {
     }
 
     if !Path::new("assertions.json").exists() {
-        std::fs::write("assertions.json", default_assertions_json())?;
+        std::fs::write(
+            "assertions.json",
+            default_assertions_json(language.as_deref()),
+        )?;
         eprintln!("Created assertions.json");
     } else {
         eprintln!("assertions.json already exists (skipping)");
@@ -793,60 +821,66 @@ fn init_scaffold(language: Option<String>) -> Result<()> {
     Ok(())
 }
 
-fn default_assertions_json() -> &'static str {
-    r#"
-{
-  "callback.outputFields.success": { "eq": true },
-  "language": { "regex": "node|python" }
+fn is_python(language: Option<&str>) -> bool {
+    language.is_some_and(|l| matches!(l.to_lowercase().as_str(), "python" | "py"))
+}
+
+fn default_assertions_json(language: Option<&str>) -> &'static str {
+    // JS actions report through callback(), Python actions through their return value
+    if is_python(language) {
+        r#"{
+  "outputFields.success": { "eq": true },
+  "language": { "eq": "python" }
 }
 "#
+    } else {
+        r#"{
+  "callback.outputFields.success": { "eq": true },
+  "language": { "eq": "node" }
+}
+"#
+    }
 }
 
 fn default_config_yaml(language: Option<&str>) -> String {
-    match language.map(|l| l.to_lowercase()) {
-        Some(lang) if lang == "js" || lang == "javascript" => r#"
-version: 1
-
-action:
-  type: js
-  entry: actions/action.js
-
-fixtures:
-  - fixtures/event.json
-
-env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
-  HUBSPOT_BASE_URL: "https://api.hubapi.com"
-
-runtime:
-  node: node
-  python: python
-
-output:
-  mode: simple # simple | pretty | stdout | file
-
-snapshots:
-  enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
-"#
-        .trim_start()
-        .to_string(),
-
-        Some(lang) if lang == "py" || lang == "python" => r#"
-version: 1
-
+    let action = match language {
+        None => {
+            "\
+# Choose a language, then uncomment:
+# action:
+#   type: js # js | python
+#   entry: actions/action.js"
+        }
+        lang if is_python(lang) => {
+            "\
 action:
   type: python
-  entry: actions/action.py
+  entry: actions/action.py"
+        }
+        _ => {
+            "\
+action:
+  type: js
+  entry: actions/action.js"
+        }
+    };
+
+    format!(
+        r#"version: 1
+
+{action}
 
 fixtures:
   - fixtures/event.json
 
+# Uncomment once assertions.json describes your own action's output:
+# assertions_file: assertions.json
+
+# Passed to the action. Values here replace variables of the same name in your
+# shell, so keep real tokens out of version control.
 env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
   HUBSPOT_BASE_URL: "https://api.hubapi.com"
+  # HUBSPOT_TOKEN: "pat-your-token-here"
 
 runtime:
   node: node
@@ -857,44 +891,8 @@ output:
 
 snapshots:
   enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
 "#
-        .trim_start()
-        .to_string(),
-
-        _ => r#"
-version: 1
-
-# You can specify action language here or later when creating action files.:
-# action:
-#   type: [js|python]
-#   entry: actions/action.[js|py]
-
-fixtures:
-  - fixtures/event.json
-
-env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
-  HUBSPOT_BASE_URL: "https://api.hubapi.com"
-
-runtime:
-  node: node
-  python: python
-
-output:
-  mode: simple # simple | pretty | stdout | file
-
-snapshots:
-  enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
-"#
-        .trim_start()
-        .to_string(),
-    }
+    )
 }
 
 fn default_fixture_json() -> &'static str {

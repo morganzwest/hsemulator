@@ -1,6 +1,6 @@
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::tempdir;
@@ -13,7 +13,8 @@ use crate::engine::sink::EventSink;
 use crate::engine::ExecutionResult;
 use crate::execution_id::ExecutionId;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
-use crate::shim::{node_shim, python_shim};
+use crate::shim::{node_shim, python_shim, strip_log_prefix, ERR_PREFIX};
+use crate::util::canonical_path;
 
 /* ============================================================
    Public entrypoint
@@ -34,9 +35,8 @@ pub async fn execute_action(
         .as_ref()
         .context("Missing action configuration")?;
 
-    let action_file = PathBuf::from(&action.entry)
-        .canonicalize()
-        .context("Unable to resolve action entry")?;
+    let action_file =
+        canonical_path(Path::new(&action.entry)).context("Unable to resolve action entry")?;
 
     let mut runs: u64 = 0;
     let mut failures: Vec<String> = Vec::new();
@@ -91,7 +91,7 @@ pub async fn execute_action(
         max_duration_ms,
         max_memory_kb,
         snapshots_ok: true,
-        outputFields: output_fields,
+        output_fields,
     })
 }
 
@@ -148,46 +148,20 @@ async fn invoke_once(
     let mut stderr_lines = BufReader::new(child.stderr.take().unwrap()).lines();
 
     let mut final_stdout = String::new();
+    let (mut stdout_open, mut stderr_open) = (true, true);
 
-    loop {
+    // Drain both streams fully: stdout can close while logs are still buffered.
+    while stdout_open || stderr_open {
         tokio::select! {
-                    line = stdout_lines.next_line() => {
-                        match line? {
-                            Some(l) => final_stdout.push_str(&l),
-                            None => break,
-                        }
-                    }
-                    line = stderr_lines.next_line() => {
-            if let Some(l) = line? {
-                let msg = l.trim_start();
-
-                if let Some(rest) = msg.strip_prefix("__HSE_ERR__ ") {
-                    sink.emit(ExecutionEvent {
-                        execution_id: execution_id.clone(),
-                        kind: ExecutionEventKind::Stderr,
-                        timestamp: SystemTime::now(),
-                        message: Some(rest.to_string()),
-                    });
-                } else if let Some(rest) = msg.strip_prefix("__HSE_LOG__ ") {
-                    sink.emit(ExecutionEvent {
-                        execution_id: execution_id.clone(),
-                        kind: ExecutionEventKind::Stdout,
-                        timestamp: SystemTime::now(),
-                        message: Some(rest.to_string()),
-                    });
-                } else {
-                    // Fallback: treat untagged stderr as INFO
-                    sink.emit(ExecutionEvent {
-                        execution_id: execution_id.clone(),
-                        kind: ExecutionEventKind::Stdout,
-                        timestamp: SystemTime::now(),
-                        message: Some(msg.to_string()),
-                    });
-                }
-            }
+            line = stdout_lines.next_line(), if stdout_open => match line? {
+                Some(l) => final_stdout.push_str(&l),
+                None => stdout_open = false,
+            },
+            line = stderr_lines.next_line(), if stderr_open => match line? {
+                Some(l) => sink.emit(log_event(execution_id, &l)),
+                None => stderr_open = false,
+            },
         }
-
-                }
     }
 
     let status = child.wait().await?;
@@ -220,5 +194,21 @@ fn event(id: ExecutionId, kind: ExecutionEventKind) -> ExecutionEvent {
         kind,
         timestamp: SystemTime::now(),
         message: None,
+    }
+}
+
+/// Turn a line of action output into an event. Untagged lines count as stdout.
+fn log_event(id: &ExecutionId, line: &str) -> ExecutionEvent {
+    let kind = if line.starts_with(ERR_PREFIX) {
+        ExecutionEventKind::Stderr
+    } else {
+        ExecutionEventKind::Stdout
+    };
+
+    ExecutionEvent {
+        execution_id: id.clone(),
+        kind,
+        timestamp: SystemTime::now(),
+        message: Some(strip_log_prefix(line).to_string()),
     }
 }

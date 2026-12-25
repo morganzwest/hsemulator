@@ -1,0 +1,15 @@
+{
+  "error": null,
+  "language": "python",
+  "ok": true,
+  "outputFields": {
+    "grade": "hot",
+    "score": 95
+  },
+  "result": {
+    "outputFields": {
+      "grade": "hot",
+      "score": 95
+    }
+  }
+}

@@ -30,6 +30,29 @@ pub fn read_to_string(path: &Path) -> Result<String> {
     std::fs::read_to_string(path).with_context(|| format!("Failed to read file {:?}", path))
 }
 
+/// Canonicalise a path without the Windows `\\?\` prefix.
+///
+/// `std::fs::canonicalize` returns verbatim paths on Windows, which are noisy in
+/// output and stack traces. The prefix is kept where it is actually required
+/// (UNC shares and paths beyond the legacy length limit).
+pub fn canonical_path(path: &Path) -> Result<PathBuf> {
+    let full = path
+        .canonicalize()
+        .with_context(|| format!("Unable to resolve path {:?}", path))?;
+    Ok(strip_verbatim_prefix(full))
+}
+
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    const MAX_LEGACY_PATH: usize = 260;
+
+    match path.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if !rest.starts_with("UNC") && rest.len() < MAX_LEGACY_PATH => {
+            PathBuf::from(rest)
+        }
+        _ => path,
+    }
+}
+
 /// Ensure a directory exists (create it if missing).
 ///
 /// This is used when:
@@ -64,4 +87,29 @@ pub fn snapshot_key(action_file: &Path, fixture_name: &str) -> String {
         .unwrap_or("fixture");
 
     format!("{}.{}", action_stem, fixture_stem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verbatim_prefix_is_removed_from_drive_paths_only() {
+        let strip = |s: &str| strip_verbatim_prefix(PathBuf::from(s));
+
+        assert_eq!(strip(r"\\?\C:\a\b.js"), PathBuf::from(r"C:\a\b.js"));
+        assert_eq!(strip("/home/me/b.js"), PathBuf::from("/home/me/b.js"));
+
+        let unc = r"\\?\UNC\server\share\b.js";
+        assert_eq!(strip(unc), PathBuf::from(unc));
+
+        let long = format!(r"\\?\C:\{}", "x".repeat(300));
+        assert_eq!(strip(&long), PathBuf::from(&long));
+    }
+
+    #[test]
+    fn snapshot_key_combines_action_and_fixture_names() {
+        let key = snapshot_key(Path::new("actions/my_action.js"), "fixtures/created.json");
+        assert_eq!(key, "my_action.created");
+    }
 }

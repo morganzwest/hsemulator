@@ -148,3 +148,70 @@ fn as_number(v: &Value) -> Result<f64> {
 fn json(v: &Value) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "<json>".to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn check(actual: Value, assertions: Value) -> Result<()> {
+        assert_json(&actual, &serde_json::from_value(assertions).unwrap())
+    }
+
+    #[test]
+    fn paths_support_dots_and_indexes() {
+        let v = json!({ "items": [{ "id": 7 }] });
+        assert_eq!(get_by_path(&v, "items[0].id"), Some(&json!(7)));
+        assert_eq!(get_by_path(&v, "items.0.id"), Some(&json!(7)));
+        assert_eq!(get_by_path(&v, "items[1].id"), None);
+    }
+
+    #[test]
+    fn each_operator_passes_and_fails() {
+        let cases = [
+            (json!({ "eq": 5 }), json!({ "eq": 6 })),
+            (json!({ "gt": 4 }), json!({ "gt": 5 })),
+            (json!({ "lt": 6 }), json!({ "lt": 5 })),
+        ];
+        for (pass, fail) in cases {
+            assert!(check(json!({ "n": 5 }), json!({ "n": pass })).is_ok());
+            assert!(check(json!({ "n": 5 }), json!({ "n": fail })).is_err());
+        }
+
+        assert!(check(json!({ "s": "node" }), json!({ "s": { "regex": "^no" } })).is_ok());
+        assert!(check(json!({ "s": "node" }), json!({ "s": { "regex": "^py" } })).is_err());
+        assert!(check(json!({ "a": 1 }), json!({ "a": { "exists": true } })).is_ok());
+        assert!(check(json!({ "a": null }), json!({ "a": { "exists": true } })).is_err());
+    }
+
+    #[test]
+    fn missing_path_fails() {
+        let err = check(json!({}), json!({ "nope": { "eq": 1 } })).unwrap_err();
+        assert!(err.to_string().contains("path not found: nope"));
+    }
+
+    #[test]
+    fn budgets_allow_the_limit_and_reject_above_it() {
+        let budgets = BudgetsResolved {
+            duration_ms: Some(100),
+            memory_kb: Some(128 * 1024),
+        };
+        assert!(check_budgets(100, Some(128 * 1024), &budgets).is_ok());
+        assert!(check_budgets(101, Some(1), &budgets).is_err());
+
+        let err = check_budgets(1, Some(200 * 1024), &budgets).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "Memory budget exceeded: 200MB (budget 128MB)"
+        );
+    }
+
+    #[test]
+    fn memory_budget_fails_when_memory_is_unknown() {
+        let budgets = BudgetsResolved {
+            duration_ms: None,
+            memory_kb: Some(1024),
+        };
+        assert!(check_budgets(1, None, &budgets).is_err());
+    }
+}

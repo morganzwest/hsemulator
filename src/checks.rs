@@ -45,8 +45,17 @@ pub fn get_by_path<'a>(root: &'a Value, path: &str) -> Option<&'a Value> {
 /// Fails on the first mismatch found.
 pub fn assert_json(actual: &Value, assertions: &BTreeMap<String, Assertion>) -> Result<()> {
     for (path, assertion) in assertions {
-        let actual_value = get_by_path(actual, path)
-            .ok_or_else(|| anyhow::anyhow!("Assertion path not found: {}", path))?;
+        let found = get_by_path(actual, path);
+
+        if let Assertion::Exists { exists: false } = assertion {
+            if found.is_some_and(|v| !v.is_null()) {
+                bail!("Assertion failed at '{}': value should not exist", path);
+            }
+            continue;
+        }
+
+        let actual_value =
+            found.ok_or_else(|| anyhow::anyhow!("Assertion path not found: {}", path))?;
 
         match assertion {
             Assertion::Eq { eq } => {
@@ -182,6 +191,8 @@ mod tests {
         assert!(check(json!({ "s": "node" }), json!({ "s": { "regex": "^py" } })).is_err());
         assert!(check(json!({ "a": 1 }), json!({ "a": { "exists": true } })).is_ok());
         assert!(check(json!({ "a": null }), json!({ "a": { "exists": true } })).is_err());
+        assert!(check(json!({}), json!({ "a": { "exists": false } })).is_ok());
+        assert!(check(json!({ "a": 1 }), json!({ "a": { "exists": false } })).is_err());
     }
 
     #[test]

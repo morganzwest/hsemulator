@@ -1,11 +1,12 @@
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
+use std::io::ErrorKind;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command as TokioCommand;
+use tokio::process::{Child, Command as TokioCommand};
 
 use crate::config::Config;
 use crate::engine::events::{ExecutionEvent, ExecutionEventKind};
@@ -13,7 +14,9 @@ use crate::engine::sink::EventSink;
 use crate::engine::ExecutionResult;
 use crate::execution_id::ExecutionId;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
-use crate::shim::{node_shim, python_shim, strip_log_prefix, ERR_PREFIX};
+use crate::shim::{
+    action_failure, node_shim, python_shim, strip_log_prefix, take_reported_rss_kb, ERR_PREFIX,
+};
 use crate::util::canonical_path;
 
 /* ============================================================
@@ -59,7 +62,11 @@ pub async fn execute_action(
             let (output, metrics) =
                 invoke_once(&cfg, &execution_id, &action_file, &event, sink).await?;
 
-            if let Some(fields) = output.get("outputFields").and_then(|v| v.as_object()) {
+            // Actions report through a return value or through callback()
+            let fields = output["outputFields"]
+                .as_object()
+                .or_else(|| output["callback"]["outputFields"].as_object());
+            if let Some(fields) = fields {
                 output_fields = Some(fields.clone());
             }
 
@@ -73,9 +80,7 @@ pub async fn execute_action(
                 max_memory_kb = Some(max_memory_kb.map(|m| m.max(mem)).unwrap_or(mem));
             }
 
-            if !output.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                failures.push("Action returned ok=false".to_string());
-            }
+            failures.extend(action_failure(&output));
         }
     }
 
@@ -108,38 +113,8 @@ async fn invoke_once(
 ) -> Result<(Value, InvocationMetrics)> {
     let tmp = tempdir().context("Failed to create temp dir")?;
 
-    let event_path = tmp.path().join("event.json");
-    std::fs::write(&event_path, serde_json::to_vec_pretty(event)?)
-        .context("Failed to write event.json")?;
-
-    let ext = action_file
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let (runtime, shim_name, shim_code) = match ext.as_str() {
-        "py" => (&cfg.runtime.python, "hs_python_runner.py", python_shim()),
-        "js" | "mjs" | "cjs" => (&cfg.runtime.node, "hs_node_runner.mjs", node_shim()),
-        _ => bail!("Unsupported action file extension: {}", ext),
-    };
-
-    let shim_path = tmp.path().join(shim_name);
-    std::fs::write(&shim_path, shim_code).context("Failed to write runner shim")?;
-
-    let mut cmd = TokioCommand::new(runtime);
-    cmd.arg(&shim_path)
-        .arg(action_file)
-        .arg(&event_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-
-    for (k, v) in &cfg.env {
-        cmd.env(k, v);
-    }
-
     let start = Instant::now();
-    let mut child = cmd.spawn().context("Failed to spawn runtime")?;
+    let mut child = spawn_action(cfg, action_file, event, tmp.path())?;
 
     let pid = child.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
@@ -168,12 +143,9 @@ async fn invoke_once(
     let duration_ms = start.elapsed().as_millis();
     let max_rss_kb = mem.stop_and_take();
 
-    if !status.success() {
-        bail!("Runtime exited with non-zero status");
-    }
-
-    let parsed: Value =
-        serde_json::from_str(final_stdout.trim()).context("Shim did not emit valid JSON")?;
+    let mut parsed: Value = serde_json::from_str(final_stdout.trim())
+        .with_context(|| format!("Action ended without a result ({status})"))?;
+    let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
 
     Ok((
         parsed,
@@ -182,6 +154,54 @@ async fn invoke_once(
             max_rss_kb,
         },
     ))
+}
+
+/// Start the shim for an action, with stdout and stderr captured.
+///
+/// `workdir` receives the event and shim files and must outlive the process.
+pub(crate) fn spawn_action(
+    cfg: &Config,
+    action_file: &Path,
+    event: &Value,
+    workdir: &Path,
+) -> Result<Child> {
+    let event_path = workdir.join("event.json");
+    std::fs::write(&event_path, serde_json::to_vec_pretty(event)?)
+        .context("Failed to write event.json")?;
+
+    let ext = action_file
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_lowercase();
+
+    let (runtime, shim_name, shim_code) = match ext.as_str() {
+        "py" => (&cfg.runtime.python, "hs_python_runner.py", python_shim()),
+        "js" | "mjs" | "cjs" => (&cfg.runtime.node, "hs_node_runner.mjs", node_shim()),
+        _ => bail!("Unsupported action file extension: {}", ext),
+    };
+
+    let shim_path = workdir.join(shim_name);
+    std::fs::write(&shim_path, shim_code).context("Failed to write runner shim")?;
+
+    let spawn = |program: &str| {
+        TokioCommand::new(program)
+            .arg(&shim_path)
+            .arg(action_file)
+            .arg(&event_path)
+            .envs(&cfg.env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
+
+    let child = match spawn(runtime) {
+        // Many Linux and macOS systems only provide `python3`
+        Err(e) if e.kind() == ErrorKind::NotFound && runtime == "python" => spawn("python3"),
+        other => other,
+    };
+
+    child.with_context(|| format!("Failed to start '{runtime}'. Is it installed and on PATH?"))
 }
 
 /* ============================================================

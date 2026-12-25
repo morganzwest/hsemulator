@@ -14,6 +14,8 @@
 //! Keeping STDOUT clean is critical so the Rust side can safely parse
 //! the final result for assertions, snapshots, and flaky detection.
 
+use serde_json::Value;
+
 /// Tag for regular action output (`console.log`, `print`).
 const LOG_PREFIX: &str = "__HSE_LOG__ ";
 
@@ -25,6 +27,25 @@ pub fn strip_log_prefix(line: &str) -> &str {
     line.strip_prefix(LOG_PREFIX)
         .or_else(|| line.strip_prefix(ERR_PREFIX))
         .unwrap_or(line)
+}
+
+/// Remove and return the memory usage a shim measured for its own process.
+///
+/// Polling from outside can miss short runs entirely, so this is combined with
+/// the sampled value.
+pub fn take_reported_rss_kb(output: &mut Value) -> Option<u64> {
+    output.as_object_mut()?.remove("rssKb")?.as_u64()
+}
+
+/// Describe why the action itself failed, or `None` if it succeeded.
+pub fn action_failure(output: &Value) -> Option<String> {
+    if output["ok"].as_bool() == Some(true) {
+        return None;
+    }
+    Some(match output["error"]["message"].as_str() {
+        Some(message) => format!("Action returned ok=false: {message}"),
+        None => "Action returned ok=false".to_string(),
+    })
 }
 
 /// Node.js shim (ESM-compatible).
@@ -49,7 +70,10 @@ process.stdout.write = process.stderr.write.bind(process.stderr);
 // Arguments passed by the Rust runner
 const [, , actionFile, eventPath] = process.argv;
 
+let finished = false;
+
 function fatal(message, error = null) {
+  finished = true;
   writeResult(JSON.stringify({
     ok: false,
     language: "node",
@@ -77,14 +101,58 @@ try {
 
 // Tag logs so the runner can tell the streams apart
 const tagged = (tag) => (...args) => {
-  process.stderr.write(tag + " " + format(...args) + "\n");
+  const lines = format(...args).split("\n").map((line) => tag + " " + line);
+  process.stderr.write(lines.join("\n") + "\n");
 };
 
 console.log = console.info = console.debug = tagged("__HSE_LOG__");
 console.error = console.warn = tagged("__HSE_ERR__");
 
 let callbackPayload = null;
-const callback = (payload) => { callbackPayload = payload; };
+let actionResult = null;
+
+function finish(ok, error = null) {
+  if (finished) return;
+  finished = true;
+  writeResult(JSON.stringify({
+    ok,
+    language: "node",
+    callback: callbackPayload,
+    outputFields: actionResult?.outputFields || null,
+    error,
+    rssKb: Math.round(process.memoryUsage().rss / 1024)
+  }));
+}
+
+const actionError = (e) => ({
+  type: "action",
+  message: e?.message || String(e),
+  stack: e?.stack || null
+});
+
+let calledBack;
+const calledBackPromise = new Promise((resolve) => { calledBack = resolve; });
+const callback = (payload) => { callbackPayload = payload; calledBack(); };
+
+// Errors thrown after main() returned, such as in a promise it did not await
+process.on("uncaughtException", (e) => {
+  finish(false, actionError(e));
+  process.exitCode = 1;
+  calledBack();
+});
+
+// The action called process.exit() itself. Only synchronous writes work here.
+process.on("exit", () => {
+  if (finished) return;
+  finished = true;
+  fs.writeSync(1, JSON.stringify({
+    ok: false,
+    language: "node",
+    callback: callbackPayload,
+    outputFields: null,
+    error: { type: "action", message: "Action called process.exit()", stack: null }
+  }));
+});
 
 // Normalize path, then convert to file:// URL (Windows-safe)
 const resolvedPath = path.resolve(actionFile);
@@ -109,28 +177,20 @@ if (typeof fn !== "function") {
   fatal("Action file must export main(event, callback)");
 }
 
-let ok = true;
-let error = null;
-let actionResult = null;
-
 try {
   actionResult = await fn(event, callback);
-} catch (e) {
-  ok = false;
-  error = {
-    type: "action",
-    message: e?.message || String(e),
-    stack: e?.stack || null
-  };
-}
 
-writeResult(JSON.stringify({
-  ok,
-  language: "node",
-  callback: callbackPayload,
-  outputFields: actionResult?.outputFields || null,
-  error
-}));
+  // Callback-style actions may still be working after main() returns. Wait for
+  // the callback, or until nothing is left that could call it.
+  if (actionResult === undefined && callbackPayload === null) {
+    const idle = new Promise((resolve) => process.once("beforeExit", resolve));
+    await Promise.race([calledBackPromise, idle]);
+  }
+
+  finish(true);
+} catch (e) {
+  finish(false, actionError(e));
+}
 "#
 }
 
@@ -197,6 +257,15 @@ def emit_err(line: str):
     print("__HSE_ERR__", line, file=sys.stderr)
 
 
+def rss_kb():
+    try:
+        import resource
+    except ImportError:  # Windows
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak // 1024 if sys.platform == "darwin" else peak
+
+
 def main():
     # Keep non-ASCII logs intact when STDERR is a pipe on Windows
     sys.stderr.reconfigure(encoding="utf-8")
@@ -235,6 +304,9 @@ def main():
     try:
         with redirect_stdout(stdout_buffer):
             result = module.main(event)
+    except SystemExit:
+        ok = False
+        error = {"type": "action", "message": "Action called sys.exit()", "stack": None}
     except Exception as e:
         ok = False
         error = {
@@ -263,6 +335,7 @@ def main():
                 "result": result,
                 "outputFields": output_fields,
                 "error": error,
+                "rssKb": rss_kb(),
             }
         )
     )

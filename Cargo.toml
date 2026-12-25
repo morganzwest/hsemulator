@@ -5,6 +5,12 @@ version = "0.4.1"
 edition = "2021"
 description = "Local runner for HubSpot Workflow Custom Code Actions (JS/Python) with assertions, snapshots, flaky detection, and budgets."
 license = "MIT"
+rust-version = "1.83"
+repository = "https://github.com/morganzwest/hsemulator"
+documentation = "https://hsemulator.readthedocs.io/"
+readme = "README.md"
+keywords = ["hubspot", "testing", "cli", "workflow", "emulator"]
+categories = ["command-line-utilities", "development-tools::testing"]
 
 [dependencies]
 anyhow = "1.0"
@@ -18,7 +24,7 @@ regex = "1.10"
 notify = "6.1"
 walkdir = "2.5"
 chrono = "0.4.42"
-reqwest = { version = "0.12", features = ["json", "rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "charset", "macos-system-configuration", "rustls-tls-native-roots"] }
 sha2 = "0.10"
 hex = "0.4"
 axum = { version = "0.7", features = ["macros"] }

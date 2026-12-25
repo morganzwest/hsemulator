@@ -13,7 +13,8 @@
 //!
 //! Notes:
 //! - Memory is sampled periodically (polling).
-//! - Extremely short-lived spikes may not be captured.
+//! - Extremely short-lived spikes may not be captured. The runtime shims also
+//!   report their own memory usage, and the runner uses the higher value.
 //! - If the platform or PID cannot be inspected, memory tracking
 //!   degrades gracefully and returns `None`.
 

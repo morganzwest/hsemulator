@@ -6,6 +6,8 @@ use serde_json::Value;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
+use std::thread::sleep;
+use std::time::Duration;
 use tempfile::{tempdir, TempDir};
 
 fn hsemulate(dir: &Path, args: &[&str]) -> Output {
@@ -158,7 +160,7 @@ fn memory_budget_accepts_realistic_limits_and_rejects_tiny_ones() {
     assert!(out.status.success(), "{}", stderr(&out));
 
     let out = hsemulate(dir.path(), &["run", "--budget-mem", "1"]);
-    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(out.status.code(), Some(1), "{}", terminal(&out));
     assert!(
         terminal(&out).contains("Memory budget exceeded"),
         "{}",
@@ -214,4 +216,142 @@ fn bundled_examples_pass() {
             stderr(&out)
         );
     }
+}
+
+#[test]
+fn callback_after_main_returns_is_awaited() {
+    let dir = project_with_action(
+        "js",
+        r#"exports.main = (event, callback) => {
+  setTimeout(() => callback({ outputFields: { late: true } }), 50);
+};"#,
+    );
+    let out = hsemulate(dir.path(), &["run"]);
+    assert!(out.status.success(), "{}", terminal(&out));
+    assert!(stdout(&out).contains("\"late\": true"), "{}", stdout(&out));
+}
+
+#[test]
+fn action_that_never_calls_back_still_finishes() {
+    let dir = project_with_action("js", "exports.main = () => {};");
+    let out = hsemulate(dir.path(), &["run"]);
+    assert!(out.status.success(), "{}", terminal(&out));
+}
+
+#[test]
+fn abrupt_endings_are_explained() {
+    let cases = [
+        (
+            "js",
+            "exports.main = async () => { process.exit(0); };",
+            "process.exit()",
+        ),
+        (
+            "js",
+            "exports.main = () => { setTimeout(() => { throw new Error('late boom'); }, 20); };",
+            "late boom",
+        ),
+        (
+            "js",
+            "exports.main = async () => { throw new Error('boom'); };",
+            "boom",
+        ),
+        ("js", "this is not javascript", "Failed to load action file"),
+        (
+            "python",
+            "import sys\ndef main(event):\n    print('before')\n    sys.exit(3)\n",
+            "sys.exit()",
+        ),
+    ];
+
+    for (language, source, expected) in cases {
+        let dir = project_with_action(language, source);
+        let out = hsemulate(dir.path(), &["run"]);
+        assert_eq!(out.status.code(), Some(1), "{source}");
+        assert!(
+            terminal(&out).contains(expected),
+            "{source}: {}",
+            terminal(&out)
+        );
+        assert!(
+            !dir.path().join("snapshots").exists(),
+            "failed run became a baseline: {source}"
+        );
+    }
+}
+
+#[test]
+fn test_mode_reports_broken_projects_as_json_and_skips_dependencies() {
+    let dir = project("js");
+    let dependency = dir.path().join("node_modules/pkg");
+    fs::create_dir_all(&dependency).unwrap();
+    fs::write(dependency.join("config.yaml"), "not: ours").unwrap();
+    assert!(hsemulate(dir.path(), &["test"]).status.success());
+
+    fs::remove_file(dir.path().join("fixtures/event.json")).unwrap();
+    let out = hsemulate(dir.path(), &["test"]);
+    let result: Value = serde_json::from_str(&stdout(&out)).expect("JSON even when loading fails");
+    assert_eq!(result["ok"], false);
+
+    let last = fs::read_to_string(dir.path().join(".hsemulator/last-test.json")).unwrap();
+    let last: Value = serde_json::from_str(&last).unwrap();
+    assert_eq!(last["ok"], false, "promote must not see the earlier pass");
+}
+
+#[test]
+fn github_workflow_can_be_added_after_cicd_init() {
+    let dir = tempdir().unwrap();
+    assert!(hsemulate(dir.path(), &["cicd", "init", "js"])
+        .status
+        .success());
+
+    let out = hsemulate(dir.path(), &["cicd", "init", "js", "action"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(dir.path().join(".github/workflows/hsemulator.yml").exists());
+}
+
+#[test]
+fn watch_survives_editors_that_replace_files_and_invalid_saves() {
+    let dir = project("js");
+    let log = dir.path().join("watch.log");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hsemulate"))
+        .args(["run", "--watch"])
+        .current_dir(dir.path())
+        .stdout(fs::File::create(dir.path().join("out.log")).unwrap())
+        .stderr(fs::File::create(&log).unwrap())
+        .spawn()
+        .unwrap();
+
+    let saw = |text: &str| {
+        (0..200).any(|_| {
+            sleep(Duration::from_millis(100));
+            fs::read_to_string(&log).unwrap_or_default().contains(text)
+        })
+    };
+    // Save the way many editors do: write a new file, then rename it into place
+    let save = |file: &str, contents: &str| {
+        let temp = dir.path().join("save.tmp");
+        fs::write(&temp, contents).unwrap();
+        fs::rename(&temp, dir.path().join(file)).unwrap();
+    };
+    let action = |text: &str| {
+        format!("exports.main = async (e, cb) => {{ console.log('{text}'); cb({{ outputFields: {{ success: true }} }}); }};")
+    };
+
+    let mut steps = vec![("first run", saw("OK"))];
+    save("actions/action.js", &action("second"));
+    steps.push(("first save", saw("second")));
+    save("fixtures/event.json", "{ half typed");
+    steps.push(("invalid save", saw("not valid JSON")));
+    save("fixtures/event.json", "{}");
+    save("actions/action.js", &action("third"));
+    steps.push(("save after error", saw("third")));
+
+    child.kill().unwrap();
+    child.wait().unwrap();
+    assert!(
+        steps.iter().all(|(_, ok)| *ok),
+        "{steps:?}\n{}",
+        fs::read_to_string(&log).unwrap()
+    );
 }

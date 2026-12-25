@@ -74,7 +74,21 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     // In non-force mode, we also enforce last-test.json + safety constraints (if present).
     validate_target_minimum(t, force)?;
 
-    // 3) If not forced, enforce test gate from .hsemulator/last-test.json
+    // 4) Load local action code to promote (from config.yaml -> action.entry)
+    let (action_code, language) = load_action_source(&config_path).with_context(|| {
+        format!(
+            "Failed to load action source via config at {:?}",
+            config_path
+        )
+    })?;
+
+    // 5) Build hash + inject marker comment
+    let canonical_source = strip_hash_marker(&action_code);
+    let hash = source_hash(&action_code);
+    let marker = language.hash_marker(&hash);
+    let promoted_source = format!("{marker}\n{canonical_source}");
+
+    // Unless forced, enforce the test gate from .hsemulator/last-test.json
     if !force {
         let last = load_last_test(Path::new(".hsemulator/last-test.json")).with_context(|| {
             "Promotion is test-gated.\n\
@@ -88,22 +102,8 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
                 .to_string()
         })?;
 
-        enforce_last_test(&last, t)?;
+        enforce_last_test(&last, t, &hash)?;
     }
-
-    // 4) Load local action code to promote (from config.yaml -> action.entry)
-    let (action_code, language) = load_action_source(&config_path).with_context(|| {
-        format!(
-            "Failed to load action source via config at {:?}",
-            config_path
-        )
-    })?;
-
-    // 5) Build hash + inject marker comment
-    let canonical_source = strip_hash_marker(&action_code);
-    let hash = sha256_hex(canonical_source.as_bytes());
-    let marker = language.hash_marker(&hash);
-    let promoted_source = format!("{marker}\n{canonical_source}");
 
     // 6) Fetch workflow (revision-safe)
     let client = reqwest::Client::new();
@@ -118,7 +118,9 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     {
         let existing_source = get_action_source_code(&flow, action_index)?;
         if let Some(existing_hash) = extract_hash_marker(&existing_source) {
-            if has_marker_line(&existing_source, &marker) {
+            if has_marker_line(&existing_source, &marker)
+                && !runtime_changes(&flow, action_index, t.runtime.as_deref())
+            {
                 eprintln!(
                     "Action already up to date (hash {}). No changes required.",
                     hash
@@ -259,6 +261,9 @@ struct LastTestResult {
     snapshots_ok: bool,
     max_duration_ms: Option<u128>,
     max_memory_kb: Option<u64>,
+    /// Missing in files written by 0.4.1 and earlier, which counts as untested.
+    #[serde(default)]
+    tested_sources: Vec<String>,
     run_at: String,
 }
 
@@ -327,7 +332,7 @@ fn validate_target_minimum(t: &CicdTarget, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn enforce_last_test(last: &LastTestResult, t: &CicdTarget) -> Result<()> {
+fn enforce_last_test(last: &LastTestResult, t: &CicdTarget, hash: &str) -> Result<()> {
     let safety = t.safety.as_ref();
 
     // Defaults: if safety is absent, we still require passing tests + snapshots for promotion.
@@ -351,6 +356,15 @@ fn enforce_last_test(last: &LastTestResult, t: &CicdTarget) -> Result<()> {
  Or bypass safety checks explicitly:\n\
    hsemulate promote <target> --force",
             last.run_at
+        );
+    }
+
+    if require_clean && !last.tested_sources.iter().any(|tested| tested == hash) {
+        bail!(
+            "Refusing to promote: this version of the action has not been tested.\n\
+             \n\
+             Run:\n\
+             hsemulate test"
         );
     }
 
@@ -516,6 +530,12 @@ fn find_target_action_index(flow: &JsonValue, selector: &CicdSelector) -> Result
     Ok(matches[0])
 }
 
+/// Whether promoting would switch the deployed action to another runtime.
+fn runtime_changes(flow: &JsonValue, action_index: usize, wanted: Option<&str>) -> bool {
+    let deployed = flow["actions"][action_index]["runtime"].as_str();
+    matches!((deployed, wanted), (Some(d), Some(w)) if d != w)
+}
+
 fn get_action_source_code(flow: &JsonValue, action_index: usize) -> Result<String> {
     let actions = flow
         .get("actions")
@@ -624,6 +644,11 @@ fn build_updated_flow_payload(
 
 /* ---------------- hashing marker ---------------- */
 
+/// Hash of an action's source, ignoring any marker from an earlier promotion.
+pub(crate) fn source_hash(source: &str) -> String {
+    sha256_hex(strip_hash_marker(source).as_bytes())
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -721,7 +746,7 @@ pub async fn promote_inline(
 
     // Canonicalize + hash
     let canonical = strip_hash_marker(source_code);
-    let hash = sha256_hex(canonical.as_bytes());
+    let hash = source_hash(source_code);
 
     // Fetch workflow
     let flow = hubspot_get_flow(&client, &headers, workflow_id).await?;
@@ -747,7 +772,9 @@ pub async fn promote_inline(
     // Drift guard
     let existing = get_action_source_code(&flow, action_index)?;
     if extract_hash_marker(&existing).is_some() {
-        if has_marker_line(&existing, &marker) {
+        if has_marker_line(&existing, &marker)
+            && !runtime_changes(&flow, action_index, runtime_override)
+        {
             return Ok(json!({
                 "ok": true,
                 "status": "noop",
@@ -799,6 +826,7 @@ mod tests {
             snapshots_ok: true,
             max_duration_ms: Some(100),
             max_memory_kb: Some(memory_kb),
+            tested_sources: vec!["tested".into()],
             run_at: "now".into(),
         }
     }
@@ -862,15 +890,31 @@ mod tests {
 
     #[test]
     fn failing_tests_block_promotion_by_default() {
-        assert!(enforce_last_test(&last_test(true, 1024), &target("")).is_ok());
-        assert!(enforce_last_test(&last_test(false, 1024), &target("")).is_err());
+        assert!(enforce_last_test(&last_test(true, 1024), &target(""), "tested").is_ok());
+        assert!(enforce_last_test(&last_test(false, 1024), &target(""), "tested").is_err());
+    }
+
+    #[test]
+    fn untested_source_blocks_promotion() {
+        let last = last_test(true, 1024);
+        assert!(enforce_last_test(&last, &target(""), "edited since").is_err());
+
+        let opted_out = target("safety: { require_clean_tests: false }");
+        assert!(enforce_last_test(&last, &opted_out, "edited since").is_ok());
+    }
+
+    #[test]
+    fn runtime_change_alone_is_an_update() {
+        assert!(runtime_changes(&flow(), 1, Some("NODE20X")));
+        assert!(!runtime_changes(&flow(), 1, Some("NODE18X")));
+        assert!(!runtime_changes(&flow(), 1, None));
     }
 
     #[test]
     fn memory_safety_limit_compares_like_units() {
         let t = target("safety: { max_memory_mb: 128 }");
-        assert!(enforce_last_test(&last_test(true, 50 * 1024), &t).is_ok());
-        assert!(enforce_last_test(&last_test(true, 200 * 1024), &t).is_err());
+        assert!(enforce_last_test(&last_test(true, 50 * 1024), &t, "tested").is_ok());
+        assert!(enforce_last_test(&last_test(true, 200 * 1024), &t, "tested").is_err());
     }
 
     #[test]

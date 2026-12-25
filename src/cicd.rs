@@ -7,6 +7,8 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const CICD_CONFIG: &str = ".hsemulator/cicd.yaml";
+
 /// Entry point for CI/CD commands.
 pub fn handle(command: CicdCommand) -> Result<()> {
     match command {
@@ -32,8 +34,13 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
         _ => bail!("Unsupported runtime: {}", runtime),
     };
 
-    // Always create cicd.yaml
-    create_cicd_yaml(runtime)?;
+    // Adding the workflow to a project that already has cicd.yaml is fine
+    let adding_workflow = matches!(kind, Some(CicdInitKind::Action));
+    if adding_workflow && Path::new(CICD_CONFIG).exists() {
+        eprintln!("{CICD_CONFIG} already exists (skipping)");
+    } else {
+        create_cicd_yaml(runtime)?;
+    }
 
     // Optionally create GitHub Actions workflow
     if let Some(CicdInitKind::Action) = kind {
@@ -47,15 +54,14 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
 /* ---------------- file creators ---------------- */
 
 fn create_cicd_yaml(runtime: &str) -> Result<()> {
-    let base = Path::new(".hsemulator");
-    ensure_dir(base)?;
+    ensure_dir(Path::new(".hsemulator"))?;
 
-    let path = base.join("cicd.yaml");
+    let path = Path::new(CICD_CONFIG);
     if path.exists() {
         bail!("{:?} already exists (refusing to overwrite)", path);
     }
 
-    fs::write(&path, default_cicd_yaml(runtime))
+    fs::write(path, default_cicd_yaml(runtime))
         .with_context(|| format!("Failed to write {:?}", path))?;
 
     eprintln!("Created {:?}", path);

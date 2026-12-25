@@ -14,7 +14,8 @@
 //! Keeping STDOUT clean is critical so the Rust side can safely parse
 //! the final result for assertions, snapshots, and flaky detection.
 
-use serde_json::Value;
+use serde_json::{json, Value};
+use std::process::ExitStatus;
 
 /// Tag for regular action output (`console.log`, `print`).
 const LOG_PREFIX: &str = "__HSE_LOG__ ";
@@ -35,6 +36,18 @@ pub fn strip_log_prefix(line: &str) -> &str {
 /// the sampled value.
 pub fn take_reported_rss_kb(output: &mut Value) -> Option<u64> {
     output.as_object_mut()?.remove("rssKb")?.as_u64()
+}
+
+/// Fail a run that reported success but then crashed, such as in a timer.
+pub fn fail_if_crashed(output: &mut Value, status: ExitStatus) {
+    if output["ok"] == true && !status.success() {
+        output["ok"] = json!(false);
+        output["error"] = json!({
+            "type": "action",
+            "message": format!("Action crashed after returning its result ({status}). See its logs"),
+            "stack": null
+        });
+    }
 }
 
 /// Describe why the action itself failed, or `None` if it succeeded.
@@ -74,6 +87,7 @@ let finished = false;
 
 function fatal(message, error = null) {
   finished = true;
+  if (error) message += ": " + (error.message || error);
   writeResult(JSON.stringify({
     ok: false,
     language: "node",
@@ -113,15 +127,25 @@ let actionResult = null;
 
 function finish(ok, error = null) {
   if (finished) return;
+
+  let result;
+  try {
+    result = JSON.stringify({
+      ok,
+      language: "node",
+      callback: callbackPayload,
+      outputFields: actionResult?.outputFields || null,
+      error,
+      rssKb: Math.round(process.memoryUsage().rss / 1024)
+    });
+  } catch (e) {
+    // Circular objects, BigInt and similar
+    callbackPayload = actionResult = null;
+    return finish(false, actionError(new Error("Output is not valid JSON: " + e.message)));
+  }
+
   finished = true;
-  writeResult(JSON.stringify({
-    ok,
-    language: "node",
-    callback: callbackPayload,
-    outputFields: actionResult?.outputFields || null,
-    error,
-    rssKb: Math.round(process.memoryUsage().rss / 1024)
-  }));
+  writeResult(result);
 }
 
 const actionError = (e) => ({
@@ -136,21 +160,30 @@ const callback = (payload) => { callbackPayload = payload; calledBack(); };
 
 // Errors thrown after main() returned, such as in a promise it did not await
 process.on("uncaughtException", (e) => {
+  console.error(e);
   finish(false, actionError(e));
-  process.exitCode = 1;
-  calledBack();
+  // Exit once the result is flushed. The exit code fails a run that had
+  // already reported success.
+  writeResult("", () => process.exit(1));
 });
 
-// The action called process.exit() itself. Only synchronous writes work here.
+// Unlike process.exit(), running out of work fires "beforeExit" first
+let ranOutOfWork = false;
+process.once("beforeExit", () => { ranOutOfWork = true; });
+
+// Node is exiting without a result. Only synchronous writes work here.
 process.on("exit", () => {
   if (finished) return;
   finished = true;
+  const message = ranOutOfWork
+    ? "main() never finished: it is waiting for a promise that never resolves"
+    : "Action called process.exit()";
   fs.writeSync(1, JSON.stringify({
     ok: false,
     language: "node",
     callback: callbackPayload,
     outputFields: null,
-    error: { type: "action", message: "Action called process.exit()", stack: null }
+    error: { type: "action", message, stack: null }
   }));
 });
 
@@ -181,8 +214,9 @@ try {
   actionResult = await fn(event, callback);
 
   // Callback-style actions may still be working after main() returns. Wait for
-  // the callback, or until nothing is left that could call it.
-  if (actionResult === undefined && callbackPayload === null) {
+  // the callback, or until nothing is left that could call it. The return value
+  // may be unrelated, as in `(event, cb) => setTimeout(...)`.
+  if (!actionResult?.outputFields && callbackPayload === null) {
     const idle = new Promise((resolve) => process.once("beforeExit", resolve));
     await Promise.race([calledBackPromise, idle]);
   }
@@ -257,6 +291,12 @@ def emit_err(line: str):
     print("__HSE_ERR__", line, file=sys.stderr)
 
 
+def flush_logs(buffer):
+    for line in buffer.getvalue().splitlines():
+        if line.strip():
+            emit_log(line)
+
+
 def rss_kb():
     try:
         import resource
@@ -290,8 +330,10 @@ def main():
     try:
         with redirect_stdout(stdout_buffer):
             module = import_python_file(action_file)
-    except Exception:
-        fatal("Failed to load action file", traceback.format_exc())
+    except (Exception, SystemExit) as e:
+        flush_logs(stdout_buffer)
+        reason = "it called sys.exit()" if isinstance(e, SystemExit) else e
+        fatal(f"Failed to load action file: {reason}", traceback.format_exc())
 
     if not hasattr(module, "main") or not callable(module.main):
         fatal("Action file must define: def main(event)")
@@ -316,19 +358,15 @@ def main():
         }
 
     # Flush captured stdout as structured logs
-    captured = stdout_buffer.getvalue()
-    if captured:
-        for line in captured.splitlines():
-            if line.strip():
-                emit_log(line)
+    flush_logs(stdout_buffer)
 
     # Extract outputFields from result if present
     if isinstance(result, dict):
         output_fields = result.get("outputFields")
 
     # Emit final JSON — MUST be the only STDOUT output
-    sys.stdout.write(
-        json.dumps(
+    try:
+        text = json.dumps(
             {
                 "ok": ok,
                 "language": "python",
@@ -338,7 +376,9 @@ def main():
                 "rssKb": rss_kb(),
             }
         )
-    )
+    except (TypeError, ValueError) as e:
+        fatal(f"Output is not valid JSON: {e}", traceback.format_exc())
+    sys.stdout.write(text)
 
 
 if __name__ == "__main__":

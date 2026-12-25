@@ -38,6 +38,11 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
     let adding_workflow = matches!(kind, Some(CicdInitKind::Action));
     if adding_workflow && Path::new(CICD_CONFIG).exists() {
         eprintln!("{CICD_CONFIG} already exists (skipping)");
+        let language = runtime.trim_end_matches(|c: char| c != 'E' && c != 'N');
+        let existing = fs::read_to_string(CICD_CONFIG).unwrap_or_default();
+        if !existing.contains(&format!("runtime: {language}")) {
+            eprintln!("Warning: it has no {language} target. Update `runtime` before promoting.");
+        }
     } else {
         create_cicd_yaml(runtime)?;
     }

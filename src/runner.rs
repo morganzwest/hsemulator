@@ -8,7 +8,7 @@ use crate::engine;
 use crate::engine::execute::spawn_action;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
 use crate::promote;
-use crate::shim::{action_failure, strip_log_prefix, take_reported_rss_kb};
+use crate::shim::{action_failure, fail_if_crashed, strip_log_prefix, take_reported_rss_kb};
 use crate::snapshot::{compare_snapshot, load_snapshot, snapshot_path, write_snapshot};
 use crate::util::{canonical_path, ensure_dir, read_to_string, snapshot_key};
 
@@ -171,18 +171,23 @@ async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
 
     // If the user explicitly passed a non-default config path, just run that config.
     // If they left it as default `config.yaml`, discover all configs recursively.
+    let mut any_fail = false;
+    let mut results: Vec<Value> = Vec::new();
+
     let configs = if config_arg == Path::new("config.yaml") {
-        discover_configs()?
+        discover_configs().unwrap_or_else(|e| {
+            any_fail = true;
+            results.push(config_error(&config_arg, &e));
+            Vec::new()
+        })
     } else {
         vec![config_arg]
     };
 
-    let mut any_fail = false;
     let mut all_snapshots_ok = true;
     let mut max_duration_ms: Option<u128> = None;
     let mut max_memory_kb: Option<u64> = None;
 
-    let mut results: Vec<Value> = Vec::new();
     let mut tested_sources: Vec<String> = Vec::new();
 
     for cfg_path in configs {
@@ -190,11 +195,7 @@ async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
             Ok(tested) => tested,
             Err(e) => {
                 any_fail = true;
-                results.push(serde_json::json!({
-                    "config": cfg_path.to_string_lossy(),
-                    "ok": false,
-                    "failures": [format!("{e:#}")],
-                }));
+                results.push(config_error(&cfg_path, &e));
                 continue;
             }
         };
@@ -256,6 +257,15 @@ async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Test result for a config that could not be run.
+fn config_error(path: &Path, error: &anyhow::Error) -> Value {
+    serde_json::json!({
+        "config": path.to_string_lossy(),
+        "ok": false,
+        "failures": [format!("{error:#}")],
+    })
 }
 
 /// Test one config, returning the hash of the tested source with the result.
@@ -326,7 +336,7 @@ async fn execute_with_watch(
         // Folders are watched rather than files, because many editors save by
         // replacing the file, which ends a watch on the file itself.
         if let Ok(cfg) = &next {
-            files = watched_files(config_path, cfg, assertion_file.as_deref())?;
+            files = watched_files(config_path, cfg, assertion_file.as_deref());
             for dir in files.iter().filter_map(|f| f.parent()) {
                 if watched_dirs.insert(dir.to_path_buf()) {
                     watcher.watch(dir, RecursiveMode::NonRecursive)?;
@@ -365,7 +375,7 @@ fn watched_files(
     config_path: &Path,
     cfg: &Config,
     assertion_file: Option<&Path>,
-) -> Result<BTreeSet<PathBuf>> {
+) -> BTreeSet<PathBuf> {
     let action = cfg.action.as_ref().map(|a| Path::new(&a.entry));
     let assertions = assertion_file.or(cfg.assertions_file.as_deref().map(Path::new));
 
@@ -373,8 +383,16 @@ fn watched_files(
         .into_iter()
         .flatten()
         .chain(cfg.fixtures.iter().map(Path::new))
-        .map(canonical_path)
+        .filter_map(watch_path)
         .collect()
+}
+
+/// Resolve a path to watch. The file itself may not exist yet, so that creating
+/// it triggers a run.
+fn watch_path(file: &Path) -> Option<PathBuf> {
+    let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let dir = canonical_path(dir.unwrap_or(Path::new("."))).ok()?;
+    Some(dir.join(file.file_name()?))
 }
 
 fn is_change_to(event: &notify::Event, files: &BTreeSet<PathBuf>) -> bool {
@@ -596,6 +614,7 @@ async fn invoke_once(
     let mut parsed: Value = serde_json::from_str(stdout.trim())
         .with_context(|| format!("Action ended without a result ({})", output.status))?;
     let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
+    fail_if_crashed(&mut parsed, output.status);
 
     Ok((
         parsed,

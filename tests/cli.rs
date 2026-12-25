@@ -232,6 +232,29 @@ fn callback_after_main_returns_is_awaited() {
 }
 
 #[test]
+fn callback_is_awaited_when_main_returns_something_else() {
+    let dir = project_with_action(
+        "js",
+        "exports.main = (e, cb) => setTimeout(() => cb({ outputFields: { late: true } }), 50);",
+    );
+    let out = hsemulate(dir.path(), &["run"]);
+    assert!(
+        stdout(&out).contains("\"late\": true"),
+        "{}",
+        terminal(&out)
+    );
+}
+
+#[test]
+fn test_mode_prints_json_without_any_config() {
+    let dir = tempdir().unwrap();
+    let out = hsemulate(dir.path(), &["test"]);
+    assert_eq!(out.status.code(), Some(1));
+    let result: Value = serde_json::from_str(&stdout(&out)).expect("JSON without any config");
+    assert_eq!(result["ok"], false);
+}
+
+#[test]
 fn action_that_never_calls_back_still_finishes() {
     let dir = project_with_action("js", "exports.main = () => {};");
     let out = hsemulate(dir.path(), &["run"]);
@@ -256,7 +279,15 @@ fn abrupt_endings_are_explained() {
             "exports.main = async () => { throw new Error('boom'); };",
             "boom",
         ),
+        ("js", "exports.main = (e, cb) => { cb({ a: 1 }); setTimeout(() => { throw new Error('after result'); }, 20); };", "after result"),
+        ("js", "exports.main = (e, cb) => { cb({ a: 1 }); setInterval(() => { throw new Error('tick'); }, 20); };", "tick"),
+        ("js", "exports.main = async (e, cb) => { const a = {}; a.a = a; cb(a); };", "circular"),
+        ("js", "exports.main = async () => { await new Promise(() => {}); };", "never finished"),
+        ("js", "require('not-installed');", "Failed to load action file: Cannot find module 'not-installed'"),
         ("js", "this is not javascript", "Failed to load action file"),
+        ("python", "import not_installed", "Failed to load action file: No module named 'not_installed'"),
+        ("python", "import sys\nsys.exit()", "it called sys.exit()"),
+        ("python", "def main(event):\n    return {'a': object()}\n", "not valid JSON"),
         (
             "python",
             "import sys\ndef main(event):\n    print('before')\n    sys.exit(3)\n",
@@ -344,6 +375,13 @@ fn watch_survives_editors_that_replace_files_and_invalid_saves() {
     save("fixtures/event.json", "{ half typed");
     steps.push(("invalid save", saw("not valid JSON")));
     save("fixtures/event.json", "{}");
+    let config = fs::read_to_string(dir.path().join("config.yaml")).unwrap();
+    save(
+        "config.yaml",
+        &format!("{config}\nassertions_file: missing.json\n"),
+    );
+    steps.push(("missing assertions", saw("missing.json")));
+    save("config.yaml", &config);
     save("actions/action.js", &action("third"));
     steps.push(("save after error", saw("third")));
 

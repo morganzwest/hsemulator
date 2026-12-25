@@ -14,6 +14,7 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - The `assertions.json` created by `init python` now matches what Python actions return.
 - JavaScript actions that call `callback` after `main` returns now finish properly.
 - `process.exit()`, `sys.exit()` and errors thrown in timers are reported as failures with a clear message.
+- An action that can't be loaded, never finishes or returns something that isn't valid JSON now says why.
 - Failed runs are no longer saved as snapshots.
 - `test` prints JSON even when a project can't be loaded, no longer leaves an old pass behind for `promote`, and ignores `config.yaml` files inside `node_modules`.
 - `promote` refuses code that changed after it was tested, and deploys runtime-only changes.

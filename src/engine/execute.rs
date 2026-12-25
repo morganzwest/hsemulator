@@ -15,7 +15,8 @@ use crate::engine::ExecutionResult;
 use crate::execution_id::ExecutionId;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
 use crate::shim::{
-    action_failure, node_shim, python_shim, strip_log_prefix, take_reported_rss_kb, ERR_PREFIX,
+    action_failure, fail_if_crashed, node_shim, python_shim, strip_log_prefix,
+    take_reported_rss_kb, ERR_PREFIX,
 };
 use crate::util::canonical_path;
 
@@ -146,6 +147,7 @@ async fn invoke_once(
     let mut parsed: Value = serde_json::from_str(final_stdout.trim())
         .with_context(|| format!("Action ended without a result ({status})"))?;
     let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
+    fail_if_crashed(&mut parsed, status);
 
     Ok((
         parsed,

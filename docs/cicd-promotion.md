@@ -176,7 +176,7 @@ Promotion requires:
 - `snapshots_ok: true` (unless disabled)
 - The action to be unchanged since that test run (unless `require_clean_tests` is `false`)
 
-Run `hsemulate test` and `hsemulate promote` from the project root. `test` writes `.hsemulator/` to the current folder, and paths in `config.yaml` are read relative to it.
+Run `hsemulate test` and `hsemulate promote` from the project root. Only the most recent test run counts, so if you use `--config`, test and promote with the same one. `test` writes `.hsemulator/` to the current folder, and paths in `config.yaml` are read relative to it.
 
 Safety rules can be configured per target:
 

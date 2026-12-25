@@ -365,7 +365,7 @@ or (Python):
 
 Rules:
 
-* If the existing action has the same hash → **no-op**
+* If the existing action has the same hash and runtime → **no-op**
 * If the existing hash differs → update proceeds
 * If no marker exists:
 

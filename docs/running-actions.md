@@ -147,10 +147,10 @@ This is intended for tight local iteration.
 
 ## How an Action Finishes
 
-- **JavaScript:** a run ends when `main` finishes. If it returned nothing and `callback` hasn't been called yet, hsemulator waits for `callback`, or for Node to have no work left.
+- **JavaScript:** hsemulator waits for `main` to finish, for `callback` if there are no `outputFields` yet, and for any remaining timers or requests.
 - **Python:** a run ends when `main` returns.
 
-Calling `process.exit()` or `sys.exit()` fails the run, because no result was returned.
+Calling `process.exit()` or `sys.exit()` before then fails the run. So does an error thrown after the result, such as in a timer.
 
 ---
 

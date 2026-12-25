@@ -363,8 +363,8 @@ fn enforce_last_test(last: &LastTestResult, t: &CicdTarget, hash: &str) -> Resul
         bail!(
             "Refusing to promote: this version of the action has not been tested.\n\
              \n\
-             Run:\n\
-             hsemulate test"
+             Run `hsemulate test` again, with the same --config if you use one.\n\
+             Only the most recent test run counts."
         );
     }
 

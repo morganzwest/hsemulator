@@ -1,0 +1,53 @@
+# Changelog
+
+This project follows [Semantic Versioning](https://semver.org). Releases before 1.0 may change behaviour between minor versions.
+
+## Unreleased
+
+### Fixed
+
+- Memory was reported about 1,000 times too high, so any realistic memory budget failed.
+- The workflow created by `cicd init <language> action` had invalid secret syntax and ignored `--branch`. **If you generated one before, replace `${ secrets.HUBSPOT_TOKEN }` with `${{ secrets.HUBSPOT_TOKEN }}`.**
+- Promoting JavaScript containing the text `import ` added a Python-style comment, which broke the deployed action. Promoting again repairs it.
+- `console.info`, `console.debug`, `console.dir` and direct writes to stdout no longer break a run. Neither does `print` at the top level of a Python file.
+- `console.log` prints objects properly instead of `[object Object]`.
+- The `assertions.json` created by `init python` now matches what Python actions return.
+- HTTP runtime: `runtime` can be left out of `/execute` requests, and trailing log lines are no longer lost.
+
+### Changed
+
+- Terminal output no longer shows internal log tags or `\\?\` path prefixes, and shows memory in MB.
+- Snapshot failures list only the values that changed, and `run` no longer prints each failure twice.
+- A missing Node or Python installation gives a clear error.
+- `init` no longer adds a placeholder `HUBSPOT_TOKEN`, which overrode the real one in CI.
+
+### Added
+
+- Example projects, a contributing guide and an automated test suite on Windows, macOS and Linux.
+
+## 0.4.1 - 2026-01-27
+
+- Added a `/promote` endpoint to the HTTP runtime.
+
+## 0.4.0 follow-up - 2026-01-21
+
+Published with the wrong number, as `v4.1.0`. It is older than 0.4.1.
+
+- HTTP runtime: action logs are returned as stdout and stderr events.
+
+## 0.4.0 - 2026-01-19
+
+- Added the HTTP runtime, built on a standalone execution engine.
+
+## 0.3.0 to 0.3.5 - 2026-01-13 to 2026-01-14
+
+- Added `promote` and `cicd init` for deploying from CI.
+- Added Scoop as an install option.
+
+## 0.2.0 - 2026-01-12
+
+- Documentation and developer experience improvements.
+
+## 0.1.0 and 0.1.1 - 2026-01-06 to 2026-01-09
+
+- First pre-releases.

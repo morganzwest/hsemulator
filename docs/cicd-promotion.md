@@ -34,9 +34,9 @@ Promotion assumes the workflow and action already exist.
 ### Initialise CI/CD
 
 ```bash
-hsemulate cicd init
-hsemulate cicd init action
-hsemulate cicd init action --branch main
+hsemulate cicd init js                         # or python
+hsemulate cicd init js action                  # also create a GitHub workflow
+hsemulate cicd init js action --branch main
 ```
 
 This scaffolds:
@@ -230,7 +230,9 @@ or
   - Block promotion (default)
   - Allow only with `--force`
 
-This prevents accidental overwrites of unknown or manually edited code.
+This prevents accidental overwrites of code that hsemulator did not deploy.
+
+⚠️ It does **not** detect edits made in HubSpot to an action that still has its marker. The next promotion replaces them.
 
 ---
 
@@ -269,11 +271,11 @@ Generated workflows are intentionally minimal:
 
 ```yaml
 - name: Run tests
-  run: ./hsemulate test
+  run: ./hsemulator test
 
 - name: Promote
   if: success()
-  run: ./hsemulate promote production
+  run: ./hsemulator promote production
   env:
     HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
 ```

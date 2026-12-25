@@ -70,7 +70,7 @@ Assertions are defined as a JSON object:
 ```
 
 - The key is a **dot-separated JSON path**
-- The value defines one or more assertion operators
+- The value defines one assertion operator
 
 ---
 
@@ -100,6 +100,43 @@ Fails if the value does not match the regex.
 
 ---
 
+### Greater Than / Less Than
+
+```json
+{
+  "callback.outputFields.score": { "gt": 50 },
+  "callback.outputFields.retries": { "lt": 3 }
+}
+```
+
+Both are exclusive, and fail if the value is not a number.
+
+---
+
+### Exists
+
+```json
+{
+  "callback.outputFields.contactId": { "exists": true }
+}
+```
+
+Fails if the value is missing or `null`.
+
+---
+
+## JavaScript and Python Paths
+
+The two languages report results in different places:
+
+| Action returns through | Path to an output field |
+| --- | --- |
+| JavaScript `callback({ outputFields })` | `callback.outputFields.<name>` |
+| JavaScript `return { outputFields }` | `outputFields.<name>` |
+| Python `return {"outputFields": ...}` | `outputFields.<name>` |
+
+---
+
 ## JSON Path Resolution
 
 Paths are resolved using simple dot notation:
@@ -124,13 +161,13 @@ Rules:
 
 - Paths must exist
 - Missing paths cause an assertion failure
-- Arrays must be indexed explicitly (if present)
+- Arrays are indexed as `items.0.id` or `items[0].id`
 
 ---
 
 ## Multiple Assertions
 
-Multiple assertions are evaluated independently.
+Each run checks assertions in alphabetical order of path.
 
 ```json
 {
@@ -140,7 +177,7 @@ Multiple assertions are evaluated independently.
 ```
 
 - All assertions must pass
-- Failures are aggregated per run
+- The first failure is reported, and the rest of that run's assertions are skipped
 
 ---
 
@@ -159,7 +196,7 @@ When an assertion fails:
 Example failure message:
 
 ```
-[fixtures/event.json] Assertion failed: expected callback.outputFields.success == true
+[fixtures/event.json] Assertion failed: Assertion failed at 'callback.outputFields.success': expected true, got false
 ```
 
 ---
@@ -183,7 +220,7 @@ Best practice:
 Assertions are evaluated:
 
 1. After the action completes
-2. After `ok == true` is verified
+2. After `ok` is checked
 3. Before budgets and snapshots are enforced
 
 If the action returns `ok=false`, assertions are still evaluated.
@@ -192,16 +229,16 @@ If the action returns `ok=false`, assertions are still evaluated.
 
 ## Default Scaffolded Assertions
 
-When running `hsemulate init`, a default `assertions.json` is created:
+When running `hsemulate init`, an `assertions.json` matching the example action is created. For JavaScript:
 
 ```json
 {
   "callback.outputFields.success": { "eq": true },
-  "language": { "regex": "node|python" }
+  "language": { "eq": "node" }
 }
 ```
 
-This is intended as a minimal correctness check and should be adapted.
+It is **not applied by default**. Adapt it to your own action, then uncomment `assertions_file` in `config.yaml`.
 
 ---
 

@@ -61,6 +61,29 @@ The installer:
 
 ---
 
+### Linux
+
+Download the binary from the [latest release](https://github.com/morganzwest/hsemulator/releases/latest) (the file ending in `linux-x64`), then:
+
+```bash
+chmod +x hsemulate-*-linux-x64
+sudo mv hsemulate-*-linux-x64 /usr/local/bin/hsemulate
+```
+
+---
+
+### macOS, or from source
+
+With [Rust](https://rustup.rs) installed:
+
+```bash
+cargo install --git https://github.com/morganzwest/hsemulator
+```
+
+On Linux this also needs `pkg-config` and the OpenSSL headers.
+
+---
+
 ### Verify installation
 
 ```bash
@@ -71,7 +94,7 @@ hsemulate --version
 
 ## Initialise a Project
 
-In an empty directory:
+In an empty directory, choose one:
 
 ```bash
 hsemulate init js
@@ -83,7 +106,7 @@ This scaffolds a minimal project structure with:
 * Configuration
 * Example action depending on js/python parameter
 * Example fixture
-* Assertions and snapshot support
+* Example assertions
 
 ---
 

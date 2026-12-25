@@ -54,9 +54,6 @@ output:
 
 snapshots:
   enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
 
 budgets:
   duration_ms: 500
@@ -118,7 +115,8 @@ env:
 
 * Values are exposed to the action exactly as environment variables
 * Useful for tokens, base URLs, or feature flags
-* Secrets should **not ** be committed to version control
+* Values here **replace** variables of the same name from your shell or CI. Leave `HUBSPOT_TOKEN` out if it is set as an environment variable
+* Secrets should **not** be committed to version control
 
 ---
 
@@ -157,17 +155,14 @@ Determines how logs and the final execution summary are written.
 
 Supported modes:
 
-* **`stdout`**
-  Writes logs and the final summary directly to standard output.
-  Best for local development.
+* **`simple`** (default)
+  Human-readable pass/fail status, timing, memory and output.
 
-* **`simple`**
-  Reduced, human-readable output focused on pass/fail status.
-  Suitable for quick feedback.
+* **`stdout`**
+  The full result as one line of JSON, for piping into other tools.
 
 * **`pretty`**
-  Expanded, formatted output including execution details and timings.
-  Intended for interactive debugging.
+  The full result as indented JSON.
 
 * **`file`**
   Writes output to a file instead of stdout.
@@ -185,10 +180,9 @@ output:
 
 ### Notes
 
-* All modes produce **human-readable output**
-* `file` mode is recommended for CI pipelines
+* The action's own logs always go to standard error, so standard output stays parseable
 * Exit codes are consistent across all modes
-* Output format stability is guaranteed within a major version
+* For CI, use `hsemulate test`, which always prints one line of JSON
 
 ---
 
@@ -199,12 +193,10 @@ Controls snapshot testing behaviour.
 ```yaml
 snapshots:
   enabled: true
-  ignore:
-    - output.timestamp
 ```
 
 * When enabled, output is compared to stored snapshots
-* Ignored paths are excluded from comparisons
+* An `ignore` list is accepted but **not applied yet**: every value is compared
 * Snapshot mismatches fail the run
 
 ---
@@ -227,18 +219,43 @@ budgets:
 
 ---
 
+## `assertions` and `assertions_file`
+
+Checks applied to the output. Set one or the other, not both. See [Assertions](assertions.md).
+
+```yaml
+assertions_file: assertions.json
+```
+
+---
+
+## `repeat` and `watch`
+
+```yaml
+repeat: 5    # run each fixture five times
+watch: true  # same as `hsemulate run --watch`
+```
+
+---
+
+## Paths
+
+All paths are relative to the directory you run `hsemulate` from, not to the location of `config.yaml`. Run it from the project root.
+
+---
+
 ## Configuration Validation
 
 You can validate your configuration without running any code using:
 
 ```bash
-hsemulate config validate
-````
+hsemulate validate
+```
 
 By default, this validates `./config.yaml`. To validate a different file:
 
 ```bash
-hsemulate config validate --config path/to/config.yaml
+hsemulate validate --config path/to/config.yaml
 ```
 
 ### What validation checks

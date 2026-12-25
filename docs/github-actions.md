@@ -32,13 +32,13 @@ If it works locally, it works in CI.
 You can scaffold a GitHub Actions workflow using:
 
 ```bash
-hsemulate cicd init action
+hsemulate cicd init js action     # or: python
 ```
 
 Optionally specify a branch:
 
 ```bash
-hsemulate cicd init action --branch main
+hsemulate cicd init js action --branch main
 ```
 
 This creates:
@@ -101,6 +101,10 @@ jobs:
 ```
 
 There is **no environment-specific logic** inside the workflow itself.
+
+Commit your `snapshots/` folder. Without it, every CI run creates new baselines and compares nothing.
+
+If your generated file contains `${ secrets.HUBSPOT_TOKEN }` with single braces, it came from version 0.4.1 or earlier. Change it to `${{ secrets.HUBSPOT_TOKEN }}`.
 
 ---
 

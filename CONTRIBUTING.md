@@ -1,0 +1,51 @@
+# Contributing
+
+Bug reports, ideas and pull requests are welcome. For anything large, please open an issue first so we can agree on the approach.
+
+## Setup
+
+You need stable [Rust](https://rustup.rs), plus Node.js and Python 3 on your `PATH`: the tests run real actions. On Linux you also need `pkg-config` and the OpenSSL headers (`libssl-dev` on Debian and Ubuntu).
+
+```bash
+git clone https://github.com/morganzwest/hsemulator
+cd hsemulator
+cargo test
+```
+
+To try your build on a real project:
+
+```bash
+cd examples/javascript
+cargo run --manifest-path ../../Cargo.toml -- run
+```
+
+## Before opening a pull request
+
+CI runs these on every pull request:
+
+```bash
+cargo fmt -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+- Add a test for bug fixes and new behaviour. Unit tests sit beside the code, and end-to-end tests are in `tests/cli.rs`.
+- Update `docs/` when a command, option or output changes.
+- Add a line under **Unreleased** in `CHANGELOG.md`.
+
+## Where things are
+
+| Path | Purpose |
+| --- | --- |
+| `src/cli.rs` | Commands and flags |
+| `src/runner.rs` | `init`, `run`, `test` and terminal output |
+| `src/shim.rs` | The Node and Python wrappers that call an action |
+| `src/checks.rs`, `src/snapshot.rs` | Assertions, budgets and snapshots |
+| `src/promote.rs`, `src/cicd.rs` | Deploying to HubSpot, and CI scaffolding |
+| `src/runtime.rs`, `src/engine/` | The HTTP server and its execution engine |
+
+## Releasing
+
+1. Update the version in `Cargo.toml`, `Cargo.lock` and `installer.iss`, and date the changelog entry.
+2. Push a matching tag, such as `v0.4.2`. The release workflow refuses a tag that doesn't match.
+3. Review and publish the draft release. Scoop updates automatically.

@@ -31,7 +31,7 @@ Do **not** use it to:
 - Local execution of JS and Python custom code actions
 - Fixture-based event input
 - Assertions against output and metadata
-- Snapshot testing with ignore rules
+- Snapshot testing for regression detection
 - Execution budgets (time and memory)
 - Flaky-run detection via repeat execution
 - Machine-readable summary output (CI-friendly)
@@ -44,4 +44,3 @@ Do **not** use it to:
 - **Project Structure** → generated files and folders
 - **Configuration** → `config.yaml` reference
 - **Assertions / Snapshots** → correctness and regression control
-- **Troubleshooting** → common issues and fixes

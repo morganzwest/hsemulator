@@ -1,175 +1,88 @@
-# HubSpot Emulator (hsemulator)
+# hsemulator
 
-**hsemulator** is a local test runner and execution engine for **HubSpot Workflow Custom Code Actions**.
+[![CI](https://github.com/morganzwest/hsemulator/actions/workflows/ci.yml/badge.svg)](https://github.com/morganzwest/hsemulator/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/morganzwest/hsemulator)](https://github.com/morganzwest/hsemulator/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/morganzwest/hsemulator/total)](https://github.com/morganzwest/hsemulator/releases)
+[![Docs](https://readthedocs.org/projects/hsemulator/badge/?version=latest)](https://hsemulator.readthedocs.io/)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE.txt)
 
-It allows you to run the *exact JavaScript or Python code* you paste into HubSpot locally, using real workflow event payloads, with support for assertions, snapshots, execution budgets, and flaky-run detection.
+**Run and test HubSpot custom code actions on your own machine.**
 
-The goal is to make developing HubSpot custom code feel closer to Lambda-style local development—without relying on the HubSpot UI for iteration.
+Paste the same JavaScript or Python you use in a HubSpot workflow, feed it a sample event, and get the result in your terminal. Add assertions and snapshots to catch regressions, then deploy to the workflow from CI.
 
----
+![hsemulate creating a project, running it and catching a regression](docs/assets/demo.gif)
 
-## Why hsemulator exists
+## Quick start
 
-Developing HubSpot custom code today typically means:
+You need Node.js for JavaScript actions or Python 3 for Python actions.
 
-* Writing code in an editor
-* Copying it into the HubSpot UI
-* Triggering a workflow
-* Reading logs in a browser
-* Repeating
+```powershell
+winget install MorganZWest.HSEmulate
+```
 
-hsemulator replaces that loop with a local, deterministic workflow:
+```bash
+hsemulate init js     # or: init python
+hsemulate run         # run the action once
+hsemulate run --watch # re-run whenever you save
+```
 
-* Code stays in your editor
-* Events are fixtures
-* Failures are explicit
-* Regressions are caught automatically
+Then replace `actions/action.js` with your own code and `fixtures/event.json` with a real event.
 
-No UI-driven iteration required.
+The first run saves the output as a snapshot, and later runs fail if it changes. If a change is intentional, delete the file in `snapshots/` and run again.
 
----
+### Other ways to install
 
-## When to use it
+| Platform | Command |
+| --- | --- |
+| Windows (Scoop) | `scoop bucket add hsemulate https://github.com/morganzwest/scoop-hsemulate`<br>`scoop install hsemulate` |
+| Windows (installer) or Linux x64 | Download from [Releases](https://github.com/morganzwest/hsemulator/releases/latest) |
+| macOS, or from source | `cargo install --git https://github.com/morganzwest/hsemulator` |
 
-Use hsemulator when you want to:
+The command is `hsemulate`. The project is called hsemulator.
 
-* Develop and debug HubSpot custom code locally
-* Validate logic using real workflow event payloads
-* Catch regressions with assertions and snapshots
-* Enforce execution limits during development or CI
-* Reduce copy–paste cycles into the HubSpot UI
+## What it does
 
-Do **not** use it to:
+- **Runs your code unchanged**, in JavaScript or Python, with any event you give it
+- **Assertions** check specific output values
+- **Snapshots** fail the run when output changes unexpectedly
+- **Budgets** set limits on time and memory
+- **Repeat runs** expose flaky actions: `hsemulate run --repeat 25`
+- **CI mode** prints one JSON result: `hsemulate test`
+- **Promotion** updates an existing workflow action, but only after tests pass: `hsemulate promote production`
+- **HTTP server** runs actions through an API: `hsemulate runtime`
 
-* Fully emulate HubSpot’s runtime or infrastructure
-* Mock HubSpot APIs or rate limits
-* Replace integration or end-to-end tests
+It does not mock the HubSpot API or reproduce HubSpot's infrastructure. If your action calls HubSpot, it makes a real request with the token you provide.
 
----
+> [!WARNING]
+> Actions run as normal processes with your user's permissions. Only run code you trust, and don't expose `hsemulate runtime` to the public internet.
 
-## Core capabilities
+## Example
 
-* Local execution of JS and Python custom code actions
-* Fixture-based event input
-* Assertions against output and metadata
-* Snapshot testing for regression detection
-* Execution budgets (time and memory)
-* Flaky-run detection via repeat execution
-* Structured execution summaries and events
-* CI-friendly, machine-readable output
+An assertion file is a map of output paths to checks:
 
----
+```json
+{
+  "callback.outputFields.email": { "regex": "@example\\.com$" },
+  "callback.outputFields.score": { "gt": 50 }
+}
+```
 
-## Engine-first architecture (new)
-
-As of **v0.4.0**, hsemulator is built around a **standalone execution engine**.
-
-All execution behaviour—validation, lifecycle management, event emission, and result generation—lives in a single engine layer. Interfaces such as the CLI or HTTP runtime simply invoke the engine and interpret its outputs.
-
-This means:
-
-* The CLI is now *one* way to communicate with the engine
-* Execution behaviour is consistent across all entry points
-* New interfaces can be added without rewriting execution logic
-
-This architecture allows hsemulator to grow beyond a CLI-only tool while preserving deterministic, testable execution.
-
----
-
-## HTTP runtime (optional)
-
-In addition to the CLI, hsemulator now includes an **HTTP runtime**.
-
-This allows executions to be triggered via API endpoints (e.g. `/execute`, `/validate`) while using the same underlying engine as the CLI.
-
-The HTTP runtime is optional and intended for:
-
-* remote execution
-* service-based workflows
-* future integrations and automation
-
-The CLI remains the primary developer interface.
-
----
+See [`examples/`](examples) for complete JavaScript and Python projects.
 
 ## Documentation
 
-📖 **Full documentation is available on Read the Docs:**
+Full guides are at **[hsemulator.readthedocs.io](https://hsemulator.readthedocs.io/)**:
 
-👉 [Read our Documentation](https://hsemulator.readthedocs.io/)
+- [Getting started](https://hsemulator.readthedocs.io/en/latest/getting-started.html)
+- [Configuration](https://hsemulator.readthedocs.io/en/latest/configuration.html)
+- [Assertions](https://hsemulator.readthedocs.io/en/latest/assertions.html) and [snapshots](https://hsemulator.readthedocs.io/en/latest/snapshots.html)
+- [Deploying from GitHub Actions](https://hsemulator.readthedocs.io/en/latest/github-actions.html)
+- [HTTP runtime](https://hsemulator.readthedocs.io/en/latest/runtime.html)
 
-Start here if you want:
+## Contributing
 
-* Installation instructions
-* Project structure
-* Configuration reference
-* Assertions, snapshots, budgets, and CI usage
-
----
-
-## Developer notes (Rust / Cargo)
-
-hsemulator is written in **Rust** and distributed as a standalone binary.
-
-### Building locally
-
-```bash
-cargo build
-```
-
-### Running from source
-
-```bash
-cargo run -- run
-```
-
-### Release builds
-
-```bash
-cargo build --release
-```
-
-The release binary is what gets packaged into the installer.
-End users do **not** need Rust or Cargo installed.
-
----
-
-## High-level architecture
-
-At a high level, hsemulator works like this:
-
-```
-fixture.json
-     │
-     ▼
-execution engine
-     │
-     ▼
-runtime shim (Node / Python)
-     │
-     ▼
-your HubSpot custom code
-     │
-     ▼
-structured output + events
-     │
-     ├─ assertions
-     ├─ budgets
-     └─ snapshots
-```
-
-Each run is isolated, deterministic, and fully observable.
-
----
-
-## Contributing / feedback
-
-Issues, bug reports, and feature requests are welcome:
-
-👉 [https://github.com/morganzwest/hsemulator/issues](https://github.com/morganzwest/hsemulator/issues)
-
----
+Bug reports and ideas are welcome in [Issues](https://github.com/morganzwest/hsemulator/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) to build and test locally, and [CHANGELOG.md](CHANGELOG.md) for what has changed.
 
 ## License
 
-MIT
+[MIT](LICENSE.txt). This is an independent project, not affiliated with or endorsed by HubSpot.

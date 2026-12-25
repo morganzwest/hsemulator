@@ -146,7 +146,7 @@ If a budget is exceeded:
 Example failure:
 
 ```
-[fixtures/event.json] Budget failed: duration exceeded (742ms > 500ms)
+[fixtures/event.json] Budget failed: Duration budget exceeded: 742ms (budget 500ms)
 ```
 
 ---

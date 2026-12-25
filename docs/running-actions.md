@@ -56,7 +56,7 @@ CI-first mode with different semantics:
   - `snapshots.enabled = true`
 
 - Always emits **one stable JSON blob**
-- Never prints human-readable logs
+- Sends the action's own logs to standard error only
 - Fails fast on the first failing run per config
 
 This is the recommended entry point for CI pipelines.
@@ -206,7 +206,7 @@ hsemulator is intentionally strict.
 To avoid failures:
 
 - Avoid random or time-based logic
-- Ignore non-deterministic snapshot fields
+- Use assertions instead of snapshots for actions with changing output
 - Treat flaky behaviour as a defect, not a warning
 
 ---

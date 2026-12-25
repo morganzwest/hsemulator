@@ -1,0 +1,14 @@
+{
+  "callback": {
+    "outputFields": {
+      "email": "ada@example.com",
+      "firstname": "Ada",
+      "lastname": "O'Neill-Smith",
+      "phone": "+447700900123"
+    }
+  },
+  "error": null,
+  "language": "node",
+  "ok": true,
+  "outputFields": null
+}

@@ -17,7 +17,7 @@ The structure is intentionally minimal and mirrors how HubSpot custom code actio
 │   └── event.json
 ├── assertions.json
 ├── snapshots/
-│   └── action.snapshot.json
+│   └── action.event.snapshot.json
 ```
 
 ---
@@ -74,7 +74,7 @@ Used to:
 - Assert JSON paths exist or match expected values
 - Fail the run when expectations are not met
 
-Assertions run **after** the action completes.
+Assertions run **after** the action completes. They are only applied once `assertions_file` is uncommented in `config.yaml`.
 
 ---
 
@@ -82,8 +82,8 @@ Assertions run **after** the action completes.
 
 Stores snapshot outputs for regression testing.
 
-- Snapshots capture action output and metadata
-- Ignore rules can be applied for non-deterministic fields
+- Snapshots capture the action's output
+- Created on the first run, not by `init`
 - Snapshots are compared on subsequent runs
 
 This folder is optional but recommended for non-trivial logic.

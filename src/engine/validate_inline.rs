@@ -27,10 +27,7 @@ pub fn validate_inline_config(cfg: &InlineConfig) -> Result<()> {
         }
         InlineLanguage::Python => {
             if ext != "py" {
-                anyhow::bail!(
-                    "Python action must use .py (got '{}')",
-                    cfg.action.entry
-                );
+                anyhow::bail!("Python action must use .py (got '{}')", cfg.action.entry);
             }
         }
     }
@@ -49,14 +46,9 @@ pub fn validate_inline_config(cfg: &InlineConfig) -> Result<()> {
             anyhow::bail!("Fixture '{}' is empty", fixture.name);
         }
 
-        serde_json::from_str::<serde_json::Value>(&fixture.source)
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "Fixture '{}' contains invalid JSON: {}",
-                    fixture.name,
-                    e
-                )
-            })?;
+        serde_json::from_str::<serde_json::Value>(&fixture.source).map_err(|e| {
+            anyhow::anyhow!("Fixture '{}' contains invalid JSON: {}", fixture.name, e)
+        })?;
     }
 
     // ---------- repeat ----------

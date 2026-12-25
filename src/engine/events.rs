@@ -32,21 +32,3 @@ pub fn execution_created(execution_id: ExecutionId) -> ExecutionEvent {
         message: None,
     }
 }
-
-pub fn stdout_event(execution_id: ExecutionId, message: String) -> ExecutionEvent {
-    ExecutionEvent {
-        execution_id,
-        kind: ExecutionEventKind::Stdout,
-        timestamp: SystemTime::now(),
-        message: Some(message),
-    }
-}
-
-pub fn stderr_event(execution_id: ExecutionId, message: String) -> ExecutionEvent {
-    ExecutionEvent {
-        execution_id,
-        kind: ExecutionEventKind::Stderr,
-        timestamp: SystemTime::now(),
-        message: Some(message),
-    }
-}

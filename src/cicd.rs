@@ -7,6 +7,8 @@ use anyhow::{bail, Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+const CICD_CONFIG: &str = ".hsemulator/cicd.yaml";
+
 /// Entry point for CI/CD commands.
 pub fn handle(command: CicdCommand) -> Result<()> {
     match command {
@@ -32,8 +34,18 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
         _ => bail!("Unsupported runtime: {}", runtime),
     };
 
-    // Always create cicd.yaml
-    create_cicd_yaml(runtime)?;
+    // Adding the workflow to a project that already has cicd.yaml is fine
+    let adding_workflow = matches!(kind, Some(CicdInitKind::Action));
+    if adding_workflow && Path::new(CICD_CONFIG).exists() {
+        eprintln!("{CICD_CONFIG} already exists (skipping)");
+        let language = runtime.trim_end_matches(|c: char| c != 'E' && c != 'N');
+        let existing = fs::read_to_string(CICD_CONFIG).unwrap_or_default();
+        if !existing.contains(&format!("runtime: {language}")) {
+            eprintln!("Warning: it has no {language} target. Update `runtime` before promoting.");
+        }
+    } else {
+        create_cicd_yaml(runtime)?;
+    }
 
     // Optionally create GitHub Actions workflow
     if let Some(CicdInitKind::Action) = kind {
@@ -47,15 +59,14 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
 /* ---------------- file creators ---------------- */
 
 fn create_cicd_yaml(runtime: &str) -> Result<()> {
-    let base = Path::new(".hsemulator");
-    ensure_dir(base)?;
+    ensure_dir(Path::new(".hsemulator"))?;
 
-    let path = base.join("cicd.yaml");
+    let path = Path::new(CICD_CONFIG);
     if path.exists() {
         bail!("{:?} already exists (refusing to overwrite)", path);
     }
 
-    fs::write(&path, default_cicd_yaml(runtime))
+    fs::write(path, default_cicd_yaml(runtime))
         .with_context(|| format!("Failed to write {:?}", path))?;
 
     eprintln!("Created {:?}", path);
@@ -116,14 +127,14 @@ targets:
     )
 }
 
-fn default_github_action(_branch: &str) -> String {
+fn default_github_action(branch: &str) -> String {
     format!(
         r#"
 name: hsemulator
 
 on:
   push:
-    branches: [main]
+    branches: ["{branch}"]
 
 jobs:
   test-and-promote:
@@ -160,14 +171,36 @@ jobs:
         shell: bash
         run: ./hsemulator test
         env:
-          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
+          HUBSPOT_TOKEN: ${{{{ secrets.HUBSPOT_TOKEN }}}}
 
       - name: Promote
         shell: bash
         run: ./hsemulator promote production
         env:
-          HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
+          HUBSPOT_TOKEN: ${{{{ secrets.HUBSPOT_TOKEN }}}}
 
 "#
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn github_action_uses_requested_branch_and_valid_secret_syntax() {
+        let yaml = default_github_action("release");
+        let parsed: serde_yaml::Value = serde_yaml::from_str(&yaml).expect("valid YAML");
+
+        assert_eq!(parsed["on"]["push"]["branches"][0], "release");
+        assert_eq!(yaml.matches("${{ secrets.HUBSPOT_TOKEN }}").count(), 2);
+    }
+
+    #[test]
+    fn cicd_yaml_is_valid_and_sets_runtime() {
+        let parsed: serde_yaml::Value =
+            serde_yaml::from_str(&default_cicd_yaml("PYTHON39")).expect("valid YAML");
+
+        assert_eq!(parsed["targets"]["production"]["runtime"], "PYTHON39");
+    }
 }

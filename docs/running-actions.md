@@ -56,7 +56,7 @@ CI-first mode with different semantics:
   - `snapshots.enabled = true`
 
 - Always emits **one stable JSON blob**
-- Never prints human-readable logs
+- Sends the action's own logs to standard error only
 - Fails fast on the first failing run per config
 
 This is the recommended entry point for CI pipelines.
@@ -139,9 +139,18 @@ Watch mode:
 
 - Clears the screen between runs
 - Prints a minimal pass/fail summary
-- Never exits
+- Keeps running if a save leaves the config or fixture invalid, and tries again on the next save
 
 This is intended for tight local iteration.
+
+---
+
+## How an Action Finishes
+
+- **JavaScript:** hsemulator waits for `main` to finish, for `callback` if there are no `outputFields` yet, and for any remaining timers or requests.
+- **Python:** a run ends when `main` returns.
+
+Calling `process.exit()` or `sys.exit()` before then fails the run. So does an error thrown after the result, such as in a timer.
 
 ---
 
@@ -206,7 +215,7 @@ hsemulator is intentionally strict.
 To avoid failures:
 
 - Avoid random or time-based logic
-- Ignore non-deterministic snapshot fields
+- Use assertions instead of snapshots for actions with changing output
 - Treat flaky behaviour as a defect, not a warning
 
 ---

@@ -14,6 +14,53 @@
 //! Keeping STDOUT clean is critical so the Rust side can safely parse
 //! the final result for assertions, snapshots, and flaky detection.
 
+use serde_json::{json, Value};
+use std::process::ExitStatus;
+
+/// Tag for regular action output (`console.log`, `print`).
+const LOG_PREFIX: &str = "__HSE_LOG__ ";
+
+/// Tag for action error output (`console.error`, `console.warn`).
+pub const ERR_PREFIX: &str = "__HSE_ERR__ ";
+
+/// Remove the internal stream tag from a line of action output.
+pub fn strip_log_prefix(line: &str) -> &str {
+    line.strip_prefix(LOG_PREFIX)
+        .or_else(|| line.strip_prefix(ERR_PREFIX))
+        .unwrap_or(line)
+}
+
+/// Remove and return the memory usage a shim measured for its own process.
+///
+/// Polling from outside can miss short runs entirely, so this is combined with
+/// the sampled value.
+pub fn take_reported_rss_kb(output: &mut Value) -> Option<u64> {
+    output.as_object_mut()?.remove("rssKb")?.as_u64()
+}
+
+/// Fail a run that reported success but then crashed, such as in a timer.
+pub fn fail_if_crashed(output: &mut Value, status: ExitStatus) {
+    if output["ok"] == true && !status.success() {
+        output["ok"] = json!(false);
+        output["error"] = json!({
+            "type": "action",
+            "message": format!("Action crashed after returning its result ({status}). See its logs"),
+            "stack": null
+        });
+    }
+}
+
+/// Describe why the action itself failed, or `None` if it succeeded.
+pub fn action_failure(output: &Value) -> Option<String> {
+    if output["ok"].as_bool() == Some(true) {
+        return None;
+    }
+    Some(match output["error"]["message"].as_str() {
+        Some(message) => format!("Action returned ok=false: {message}"),
+        None => "Action returned ok=false".to_string(),
+    })
+}
+
 /// Node.js shim (ESM-compatible).
 ///
 /// Usage (internal):
@@ -26,12 +73,22 @@ pub fn node_shim() -> &'static str {
 import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { format } from "node:util";
+
+// STDOUT is reserved for the final JSON result. Anything the action writes
+// there directly (console.dir, process.stdout.write) is sent to STDERR instead.
+const writeResult = process.stdout.write.bind(process.stdout);
+process.stdout.write = process.stderr.write.bind(process.stderr);
 
 // Arguments passed by the Rust runner
 const [, , actionFile, eventPath] = process.argv;
 
+let finished = false;
+
 function fatal(message, error = null) {
-  process.stdout.write(JSON.stringify({
+  finished = true;
+  if (error) message += ": " + (error.message || error);
+  writeResult(JSON.stringify({
     ok: false,
     language: "node",
     callback: null,
@@ -56,21 +113,79 @@ try {
   fatal("Failed to read or parse event.json", e);
 }
 
-// Route logs to STDERR so STDOUT stays clean JSON
-const stderr = console.error;
-const rawStderr = console.error;
-
-console.log = (...args) => {
-  rawStderr("__HSE_LOG__ " + args.join(" "));
+// Tag logs so the runner can tell the streams apart
+const tagged = (tag) => (...args) => {
+  const lines = format(...args).split("\n").map((line) => tag + " " + line);
+  process.stderr.write(lines.join("\n") + "\n");
 };
 
-console.error = (...args) => {
-  rawStderr("__HSE_ERR__ " + args.join(" "));
-};
-
+console.log = console.info = console.debug = tagged("__HSE_LOG__");
+console.error = console.warn = tagged("__HSE_ERR__");
 
 let callbackPayload = null;
-const callback = (payload) => { callbackPayload = payload; };
+let actionResult = null;
+
+function finish(ok, error = null) {
+  if (finished) return;
+
+  let result;
+  try {
+    result = JSON.stringify({
+      ok,
+      language: "node",
+      callback: callbackPayload,
+      outputFields: actionResult?.outputFields || null,
+      error,
+      rssKb: Math.round(process.memoryUsage().rss / 1024)
+    });
+  } catch (e) {
+    // Circular objects, BigInt and similar
+    callbackPayload = actionResult = null;
+    return finish(false, actionError(new Error("Output is not valid JSON: " + e.message)));
+  }
+
+  finished = true;
+  writeResult(result);
+}
+
+const actionError = (e) => ({
+  type: "action",
+  message: e?.message || String(e),
+  stack: e?.stack || null
+});
+
+let calledBack;
+const calledBackPromise = new Promise((resolve) => { calledBack = resolve; });
+const callback = (payload) => { callbackPayload = payload; calledBack(); };
+
+// Errors thrown after main() returned, such as in a promise it did not await
+process.on("uncaughtException", (e) => {
+  console.error(e);
+  finish(false, actionError(e));
+  // Exit once the result is flushed. The exit code fails a run that had
+  // already reported success.
+  writeResult("", () => process.exit(1));
+});
+
+// Unlike process.exit(), running out of work fires "beforeExit" first
+let ranOutOfWork = false;
+process.once("beforeExit", () => { ranOutOfWork = true; });
+
+// Node is exiting without a result. Only synchronous writes work here.
+process.on("exit", () => {
+  if (finished) return;
+  finished = true;
+  const message = ranOutOfWork
+    ? "main() never finished: it is waiting for a promise that never resolves"
+    : "Action called process.exit()";
+  fs.writeSync(1, JSON.stringify({
+    ok: false,
+    language: "node",
+    callback: callbackPayload,
+    outputFields: null,
+    error: { type: "action", message, stack: null }
+  }));
+});
 
 // Normalize path, then convert to file:// URL (Windows-safe)
 const resolvedPath = path.resolve(actionFile);
@@ -95,28 +210,21 @@ if (typeof fn !== "function") {
   fatal("Action file must export main(event, callback)");
 }
 
-let ok = true;
-let error = null;
-let actionResult = null;
-
 try {
   actionResult = await fn(event, callback);
-} catch (e) {
-  ok = false;
-  error = {
-    type: "action",
-    message: e?.message || String(e),
-    stack: e?.stack || null
-  };
-}
 
-process.stdout.write(JSON.stringify({
-  ok,
-  language: "node",
-  callback: callbackPayload,
-  outputFields: actionResult?.outputFields || null,
-  error
-}));
+  // Callback-style actions may still be working after main() returns. Wait for
+  // the callback, or until nothing is left that could call it. The return value
+  // may be unrelated, as in `(event, cb) => setTimeout(...)`.
+  if (!actionResult?.outputFields && callbackPayload === null) {
+    const idle = new Promise((resolve) => process.once("beforeExit", resolve));
+    await Promise.race([calledBackPromise, idle]);
+  }
+
+  finish(true);
+} catch (e) {
+  finish(false, actionError(e));
+}
 "#
 }
 
@@ -183,7 +291,25 @@ def emit_err(line: str):
     print("__HSE_ERR__", line, file=sys.stderr)
 
 
+def flush_logs(buffer):
+    for line in buffer.getvalue().splitlines():
+        if line.strip():
+            emit_log(line)
+
+
+def rss_kb():
+    try:
+        import resource
+    except ImportError:  # Windows
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak // 1024 if sys.platform == "darwin" else peak
+
+
 def main():
+    # Keep non-ASCII logs intact when STDERR is a pipe on Windows
+    sys.stderr.reconfigure(encoding="utf-8")
+
     if len(sys.argv) < 3:
         fatal("Usage: python hs_python_runner.py <actionFile.py> <event.json>")
 
@@ -197,11 +323,17 @@ def main():
     except Exception:
         fatal("Failed to read or parse event.json", traceback.format_exc())
 
+    # Capture ALL stdout produced by user code, including at import time
+    stdout_buffer = StringIO()
+
     # Import action module
     try:
-        module = import_python_file(action_file)
-    except Exception:
-        fatal("Failed to load action file", traceback.format_exc())
+        with redirect_stdout(stdout_buffer):
+            module = import_python_file(action_file)
+    except (Exception, SystemExit) as e:
+        flush_logs(stdout_buffer)
+        reason = "it called sys.exit()" if isinstance(e, SystemExit) else e
+        fatal(f"Failed to load action file: {reason}", traceback.format_exc())
 
     if not hasattr(module, "main") or not callable(module.main):
         fatal("Action file must define: def main(event)")
@@ -211,14 +343,12 @@ def main():
     output_fields = None
     error = None
 
-    # Capture ALL stdout produced by user code
-    stdout_buffer = StringIO()
-    old_stdout = sys.stdout
-
     try:
-        sys.stdout = stdout_buffer
         with redirect_stdout(stdout_buffer):
             result = module.main(event)
+    except SystemExit:
+        ok = False
+        error = {"type": "action", "message": "Action called sys.exit()", "stack": None}
     except Exception as e:
         ok = False
         error = {
@@ -226,32 +356,29 @@ def main():
             "message": str(e),
             "stack": traceback.format_exc(),
         }
-    finally:
-        sys.stdout = old_stdout
 
     # Flush captured stdout as structured logs
-    captured = stdout_buffer.getvalue()
-    if captured:
-        for line in captured.splitlines():
-            if line.strip():
-                emit_log(line)
+    flush_logs(stdout_buffer)
 
     # Extract outputFields from result if present
     if isinstance(result, dict):
         output_fields = result.get("outputFields")
 
     # Emit final JSON — MUST be the only STDOUT output
-    sys.stdout.write(
-        json.dumps(
+    try:
+        text = json.dumps(
             {
                 "ok": ok,
                 "language": "python",
                 "result": result,
                 "outputFields": output_fields,
                 "error": error,
+                "rssKb": rss_kb(),
             }
         )
-    )
+    except (TypeError, ValueError) as e:
+        fatal(f"Output is not valid JSON: {e}", traceback.format_exc())
+    sys.stdout.write(text)
 
 
 if __name__ == "__main__":

@@ -3,15 +3,15 @@
 use crate::config::Config;
 use crate::util::read_to_string;
 
+use crate::types::PromoteSelector;
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
+use serde_json::json;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use crate::types::PromoteSelector;
-use serde_json::json;
 
 const HUBSPOT_BASE_URL: &str = "https://api.hubapi.com";
 
@@ -74,7 +74,21 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     // In non-force mode, we also enforce last-test.json + safety constraints (if present).
     validate_target_minimum(t, force)?;
 
-    // 3) If not forced, enforce test gate from .hsemulator/last-test.json
+    // 4) Load local action code to promote (from config.yaml -> action.entry)
+    let (action_code, language) = load_action_source(&config_path).with_context(|| {
+        format!(
+            "Failed to load action source via config at {:?}",
+            config_path
+        )
+    })?;
+
+    // 5) Build hash + inject marker comment
+    let canonical_source = strip_hash_marker(&action_code);
+    let hash = source_hash(&action_code);
+    let marker = language.hash_marker(&hash);
+    let promoted_source = format!("{marker}\n{canonical_source}");
+
+    // Unless forced, enforce the test gate from .hsemulator/last-test.json
     if !force {
         let last = load_last_test(Path::new(".hsemulator/last-test.json")).with_context(|| {
             "Promotion is test-gated.\n\
@@ -88,21 +102,8 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
                 .to_string()
         })?;
 
-        enforce_last_test(&last, t)?;
+        enforce_last_test(&last, t, &hash)?;
     }
-
-    // 4) Load local action code to promote (from config.yaml -> action.entry)
-    let action_code = load_action_source(&config_path).with_context(|| {
-        format!(
-            "Failed to load action source via config at {:?}",
-            config_path
-        )
-    })?;
-
-    // 5) Build hash + inject marker comment
-    let canonical_source = strip_hash_marker(&action_code);
-    let hash = sha256_hex(canonical_source.as_bytes());
-    let promoted_source = inject_hash_marker(&canonical_source, &hash);
 
     // 6) Fetch workflow (revision-safe)
     let client = reqwest::Client::new();
@@ -117,7 +118,9 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     {
         let existing_source = get_action_source_code(&flow, action_index)?;
         if let Some(existing_hash) = extract_hash_marker(&existing_source) {
-            if existing_hash == hash {
+            if has_marker_line(&existing_source, &marker)
+                && !runtime_changes(&flow, action_index, t.runtime.as_deref())
+            {
                 eprintln!(
                     "Action already up to date (hash {}). No changes required.",
                     hash
@@ -258,6 +261,9 @@ struct LastTestResult {
     snapshots_ok: bool,
     max_duration_ms: Option<u128>,
     max_memory_kb: Option<u64>,
+    /// Missing in files written by 0.4.1 and earlier, which counts as untested.
+    #[serde(default)]
+    tested_sources: Vec<String>,
     run_at: String,
 }
 
@@ -284,13 +290,13 @@ fn load_last_test(path: &Path) -> Result<LastTestResult> {
 }
 
 /// Loads action source via config.yaml's `action.entry`.
-fn load_action_source(config_path: &Path) -> Result<String> {
+fn load_action_source(config_path: &Path) -> Result<(String, SourceLanguage)> {
     let cfg = Config::load(config_path)?;
     let action = cfg.action.as_ref().expect("config validated");
     let entry = PathBuf::from(&action.entry);
     let code = read_to_string(&entry)
         .with_context(|| format!("Failed to read action.entry at {:?}", entry))?;
-    Ok(code)
+    Ok((code, SourceLanguage::from_path(&entry)))
 }
 
 /* ---------------- validation ---------------- */
@@ -326,7 +332,7 @@ fn validate_target_minimum(t: &CicdTarget, force: bool) -> Result<()> {
     Ok(())
 }
 
-fn enforce_last_test(last: &LastTestResult, t: &CicdTarget) -> Result<()> {
+fn enforce_last_test(last: &LastTestResult, t: &CicdTarget, hash: &str) -> Result<()> {
     let safety = t.safety.as_ref();
 
     // Defaults: if safety is absent, we still require passing tests + snapshots for promotion.
@@ -350,6 +356,15 @@ fn enforce_last_test(last: &LastTestResult, t: &CicdTarget) -> Result<()> {
  Or bypass safety checks explicitly:\n\
    hsemulate promote <target> --force",
             last.run_at
+        );
+    }
+
+    if require_clean && !last.tested_sources.iter().any(|tested| tested == hash) {
+        bail!(
+            "Refusing to promote: this version of the action has not been tested.\n\
+             \n\
+             Run `hsemulate test` again, with the same --config if you use one.\n\
+             Only the most recent test run counts."
         );
     }
 
@@ -482,7 +497,7 @@ fn find_target_action_index(flow: &JsonValue, selector: &CicdSelector) -> Result
             .filter_map(|v| v.as_str())
             .collect::<Vec<_>>();
 
-        if secret_names.iter().any(|s| *s == selector.value.as_str()) {
+        if secret_names.contains(&selector.value.as_str()) {
             matches.push(idx);
         }
     }
@@ -513,6 +528,12 @@ fn find_target_action_index(flow: &JsonValue, selector: &CicdSelector) -> Result
     }
 
     Ok(matches[0])
+}
+
+/// Whether promoting would switch the deployed action to another runtime.
+fn runtime_changes(flow: &JsonValue, action_index: usize, wanted: Option<&str>) -> bool {
+    let deployed = flow["actions"][action_index]["runtime"].as_str();
+    matches!((deployed, wanted), (Some(d), Some(w)) if d != w)
 }
 
 fn get_action_source_code(flow: &JsonValue, action_index: usize) -> Result<String> {
@@ -623,6 +644,11 @@ fn build_updated_flow_payload(
 
 /* ---------------- hashing marker ---------------- */
 
+/// Hash of an action's source, ignoring any marker from an earlier promotion.
+pub(crate) fn source_hash(source: &str) -> String {
+    sha256_hex(strip_hash_marker(source).as_bytes())
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -630,27 +656,56 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(out)
 }
 
-/// Inserts a hash marker at the top of the file.
-/// Uses `#` for python, `//` for js by best-effort detection.
-fn inject_hash_marker(source: &str, hash: &str) -> String {
-    // crude but effective: if it looks like python file, use '#', else JS style
-    let is_pythonish = source.contains("def main(") || source.contains("import ");
-    let comment = if is_pythonish {
-        format!("# hsemulator-sha: {}\n", hash)
-    } else {
-        format!("// hsemulator-sha: {}\n", hash)
-    };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SourceLanguage {
+    JavaScript,
+    Python,
+}
 
-    // If a marker already exists at top, replace it
-    if let Some(existing) = extract_hash_marker(source) {
-        if existing == hash {
-            // already marked with same hash
-            return source.to_string();
+impl SourceLanguage {
+    fn from_path(path: &Path) -> Self {
+        match path.extension().and_then(|e| e.to_str()) {
+            Some(ext) if ext.eq_ignore_ascii_case("py") => Self::Python,
+            _ => Self::JavaScript,
         }
-        return replace_hash_marker(source, &comment);
     }
 
-    format!("{}{}", comment, source)
+    /// Parse a HubSpot runtime name such as `NODE20X` or `PYTHON39`.
+    fn from_runtime(runtime: &str) -> Option<Self> {
+        let runtime = runtime.to_ascii_lowercase();
+        if runtime.starts_with("python") {
+            Some(Self::Python)
+        } else if runtime.starts_with("node") {
+            Some(Self::JavaScript)
+        } else {
+            None
+        }
+    }
+
+    /// Last resort when no runtime is known. `import` is deliberately not a
+    /// signal because it is valid in both languages.
+    fn guess(source: &str) -> Self {
+        if source.contains("def main(") {
+            Self::Python
+        } else {
+            Self::JavaScript
+        }
+    }
+
+    /// Comment identifying the promoted version. It has to be a valid comment in
+    /// the action's own language, or the deployed action would not parse.
+    fn hash_marker(self, hash: &str) -> String {
+        let comment = match self {
+            Self::Python => "#",
+            Self::JavaScript => "//",
+        };
+        format!("{comment} hsemulator-sha: {hash}")
+    }
+}
+
+/// Whether the deployed source already carries exactly this marker.
+fn has_marker_line(source: &str, marker: &str) -> bool {
+    source.lines().take(10).any(|line| line.trim() == marker)
 }
 
 fn extract_hash_marker(source: &str) -> Option<String> {
@@ -677,27 +732,6 @@ fn strip_hash_marker(source: &str) -> String {
         .join("\n")
 }
 
-fn replace_hash_marker(source: &str, new_marker_line: &str) -> String {
-    let mut out = String::new();
-    let mut replaced = false;
-
-    for (i, line) in source.lines().enumerate() {
-        if !replaced && i < 10 {
-            let t = line.trim();
-            if t.starts_with("# hsemulator-sha: ") || t.starts_with("// hsemulator-sha: ") {
-                out.push_str(new_marker_line.trim_end());
-                out.push('\n');
-                replaced = true;
-                continue;
-            }
-        }
-        out.push_str(line);
-        out.push('\n');
-    }
-
-    out.trim_end().to_string()
-}
-
 pub async fn promote_inline(
     token: &str,
     workflow_id: &str,
@@ -712,8 +746,7 @@ pub async fn promote_inline(
 
     // Canonicalize + hash
     let canonical = strip_hash_marker(source_code);
-    let hash = sha256_hex(canonical.as_bytes());
-    let promoted_source = inject_hash_marker(&canonical, &hash);
+    let hash = source_hash(source_code);
 
     // Fetch workflow
     let flow = hubspot_get_flow(&client, &headers, workflow_id).await?;
@@ -728,10 +761,20 @@ pub async fn promote_inline(
         },
     )?;
 
+    // Prefer the declared runtime, then the deployed one, then the source itself
+    let language = runtime_override
+        .or_else(|| flow["actions"][action_index]["runtime"].as_str())
+        .and_then(SourceLanguage::from_runtime)
+        .unwrap_or_else(|| SourceLanguage::guess(source_code));
+    let marker = language.hash_marker(&hash);
+    let promoted_source = format!("{marker}\n{canonical}");
+
     // Drift guard
     let existing = get_action_source_code(&flow, action_index)?;
-    if let Some(existing_hash) = extract_hash_marker(&existing) {
-        if existing_hash == hash {
+    if extract_hash_marker(&existing).is_some() {
+        if has_marker_line(&existing, &marker)
+            && !runtime_changes(&flow, action_index, runtime_override)
+        {
             return Ok(json!({
                 "ok": true,
                 "status": "noop",
@@ -743,12 +786,8 @@ pub async fn promote_inline(
     }
 
     // Build payload
-    let updated_flow = build_updated_flow_payload(
-        &flow,
-        action_index,
-        &promoted_source,
-        runtime_override,
-    )?;
+    let updated_flow =
+        build_updated_flow_payload(&flow, action_index, &promoted_source, runtime_override)?;
 
     if dry_run {
         return Ok(json!({
@@ -768,4 +807,143 @@ pub async fn promote_inline(
         "hash": hash,
         "revision_id": result.get("revisionId")
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn target(yaml: &str) -> CicdTarget {
+        serde_yaml::from_str(&format!(
+            "workflow_id: '1'\nselector: {{ type: secret, value: S }}\n{yaml}"
+        ))
+        .unwrap()
+    }
+
+    fn last_test(ok: bool, memory_kb: u64) -> LastTestResult {
+        LastTestResult {
+            ok,
+            snapshots_ok: true,
+            max_duration_ms: Some(100),
+            max_memory_kb: Some(memory_kb),
+            tested_sources: vec!["tested".into()],
+            run_at: "now".into(),
+        }
+    }
+
+    fn flow() -> JsonValue {
+        json!({
+            "revisionId": "7", "type": "CONTACT_FLOW", "name": "n", "isEnabled": true,
+            "startActionId": "1", "createdAt": "read-only",
+            "actions": [
+                { "type": "DELAY" },
+                { "type": "CUSTOM_CODE", "secretNames": ["S"], "sourceCode": "old", "runtime": "NODE18X" }
+            ]
+        })
+    }
+
+    #[test]
+    fn marker_comment_matches_the_language() {
+        let js = SourceLanguage::from_path(Path::new("actions/a.mjs"));
+        let py = SourceLanguage::from_path(Path::new("actions/a.py"));
+        assert_eq!(js.hash_marker("abc"), "// hsemulator-sha: abc");
+        assert_eq!(py.hash_marker("abc"), "# hsemulator-sha: abc");
+
+        assert_eq!(
+            SourceLanguage::from_runtime("NODE20X"),
+            Some(SourceLanguage::JavaScript)
+        );
+        assert_eq!(
+            SourceLanguage::from_runtime("PYTHON39"),
+            Some(SourceLanguage::Python)
+        );
+        assert_eq!(SourceLanguage::from_runtime("other"), None);
+    }
+
+    #[test]
+    fn javascript_with_imports_is_not_mistaken_for_python() {
+        let source = "import axios from 'axios';\nexport const main = async () => {};";
+        assert_eq!(SourceLanguage::guess(source), SourceLanguage::JavaScript);
+        assert_eq!(
+            SourceLanguage::guess("def main(event):"),
+            SourceLanguage::Python
+        );
+    }
+
+    #[test]
+    fn stripping_the_marker_restores_the_original_source() {
+        let source = "const a = 1;\nconst b = 2;";
+        let marked = format!(
+            "{}\n{source}",
+            SourceLanguage::JavaScript.hash_marker("abc")
+        );
+
+        assert_eq!(extract_hash_marker(&marked).as_deref(), Some("abc"));
+        assert_eq!(strip_hash_marker(&marked), source);
+    }
+
+    #[test]
+    fn marker_in_the_wrong_comment_style_is_not_up_to_date() {
+        let broken = "# hsemulator-sha: abc\nimport x from 'x';";
+        assert!(!has_marker_line(broken, "// hsemulator-sha: abc"));
+    }
+
+    #[test]
+    fn failing_tests_block_promotion_by_default() {
+        assert!(enforce_last_test(&last_test(true, 1024), &target(""), "tested").is_ok());
+        assert!(enforce_last_test(&last_test(false, 1024), &target(""), "tested").is_err());
+    }
+
+    #[test]
+    fn untested_source_blocks_promotion() {
+        let last = last_test(true, 1024);
+        assert!(enforce_last_test(&last, &target(""), "edited since").is_err());
+
+        let opted_out = target("safety: { require_clean_tests: false }");
+        assert!(enforce_last_test(&last, &opted_out, "edited since").is_ok());
+    }
+
+    #[test]
+    fn runtime_change_alone_is_an_update() {
+        assert!(runtime_changes(&flow(), 1, Some("NODE20X")));
+        assert!(!runtime_changes(&flow(), 1, Some("NODE18X")));
+        assert!(!runtime_changes(&flow(), 1, None));
+    }
+
+    #[test]
+    fn memory_safety_limit_compares_like_units() {
+        let t = target("safety: { max_memory_mb: 128 }");
+        assert!(enforce_last_test(&last_test(true, 50 * 1024), &t, "tested").is_ok());
+        assert!(enforce_last_test(&last_test(true, 200 * 1024), &t, "tested").is_err());
+    }
+
+    #[test]
+    fn selector_requires_exactly_one_match() {
+        let selector = |value: &str| CicdSelector {
+            selector_type: "secret".into(),
+            value: value.into(),
+            require_unique: None,
+        };
+        assert_eq!(
+            find_target_action_index(&flow(), &selector("S")).unwrap(),
+            1
+        );
+        assert!(find_target_action_index(&flow(), &selector("missing")).is_err());
+
+        let mut ambiguous = flow();
+        let copy = ambiguous["actions"][1].clone();
+        ambiguous["actions"].as_array_mut().unwrap().push(copy);
+        assert!(find_target_action_index(&ambiguous, &selector("S")).is_err());
+    }
+
+    #[test]
+    fn payload_updates_only_the_target_and_drops_read_only_fields() {
+        let payload = build_updated_flow_payload(&flow(), 1, "new", None).unwrap();
+
+        assert_eq!(payload["actions"][1]["sourceCode"], "new");
+        assert_eq!(payload["actions"][1]["runtime"], "NODE18X");
+        assert_eq!(payload["actions"][0], flow()["actions"][0]);
+        assert_eq!(payload["revisionId"], "7");
+        assert!(payload.get("createdAt").is_none());
+    }
 }

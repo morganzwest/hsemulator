@@ -117,10 +117,8 @@ fn validate_runtime(cfg: &Config, result: &mut ValidationResult) -> Result<()> {
                 result.push_error("RUNTIME_PYTHON_MISSING", "Python runtime is not configured");
             }
         }
-        "js" | "mjs" | "cjs" => {
-            if cfg.runtime.node.trim().is_empty() {
-                result.push_error("RUNTIME_NODE_MISSING", "Node runtime is not configured");
-            }
+        "js" | "mjs" | "cjs" if cfg.runtime.node.trim().is_empty() => {
+            result.push_error("RUNTIME_NODE_MISSING", "Node runtime is not configured");
         }
         _ => {}
     }

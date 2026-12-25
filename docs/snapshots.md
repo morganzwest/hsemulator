@@ -8,16 +8,15 @@ They are optional but strongly recommended for non-trivial logic.
 
 ## What a Snapshot Is
 
-A snapshot is the **full JSON output envelope** produced by a successful action run.
+A snapshot is the JSON result of an action run.
 
 It includes:
 
-- `ok` status
-- `meta` (timings, memory, fixture context)
-- `output` (the action’s returned payload)
-- `failures` (if present)
+- `ok` status and `language`
+- What the action returned or passed to `callback`, including `outputFields`
+- `error`, if the action failed
 
-Snapshots are compared **byte-for-byte at the JSON structure level**, not textually.
+Timings and memory are not included, so they never cause a mismatch.
 
 ---
 
@@ -62,7 +61,7 @@ Example:
 
 ```text
 snapshots/
-└── <snapshot-key>.json
+└── <action>.<fixture>.snapshot.json
 ```
 
 The directory is created automatically if it does not exist.
@@ -73,14 +72,12 @@ The directory is created automatically if it does not exist.
 
 Each snapshot is uniquely keyed by:
 
-- The canonical action file path
-- The fixture path
+- The action's file name
+- The fixture's file name
 
-This means:
+For example, `actions/score.js` with `fixtures/lead.json` is stored as `score.lead.snapshot.json`.
 
-- Each action + fixture pair has its own snapshot
-- Different fixtures never share snapshots
-- Changing the action file path results in a new snapshot
+Folders are not part of the key, so give fixtures unique file names: `a/event.json` and `b/event.json` would share a snapshot.
 
 ---
 
@@ -88,10 +85,10 @@ This means:
 
 On the **first run** with snapshots enabled:
 
-- If no snapshot exists:
+- If no snapshot exists and the action, assertions and budgets all passed:
 
   - The current output is written as the baseline
-  - The run passes
+  - The snapshot check passes
 
 - No comparison is performed
 
@@ -109,7 +106,8 @@ On subsequent runs:
 Example failure:
 
 ```
-Snapshot mismatch (snapshots/abc123.json): value changed at output.result.total
+Snapshot mismatch (snapshots/score.lead.snapshot.json):
+  callback.outputFields.score: expected 80, got 75
 ```
 
 ---
@@ -117,7 +115,7 @@ Snapshot mismatch (snapshots/abc123.json): value changed at output.result.total
 ## Snapshot Comparison Rules
 
 - Comparison is structural (parsed JSON)
-- Ordering differences are detected
+- The order of object keys is ignored, but the order of arrays matters
 - Missing or additional fields cause failure
 - All differences are treated as regressions
 
@@ -170,6 +168,12 @@ A snapshot mismatch is treated the same as an assertion or budget failure.
 
 ---
 
+## Commit Your Snapshots
+
+Keep `snapshots/` in version control. If it is missing in CI, `hsemulate test` creates new baselines and passes without comparing anything.
+
+---
+
 ## Updating Snapshots
 
 There is no automatic snapshot update mode.
@@ -194,7 +198,7 @@ Use snapshots when:
 
 Avoid snapshots when:
 
-- Output contains unavoidable non-determinism
+- Output contains unavoidable non-determinism, such as timestamps or generated IDs
 - You only care about a small number of invariants
 
 In those cases, prefer assertions.

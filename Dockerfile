@@ -2,7 +2,7 @@
 FROM rust:1.83 AS builder
 WORKDIR /app
 COPY . .
-RUN cargo build --release
+RUN cargo build --release --locked
 
 # ---- Runtime stage ----
 FROM debian:bookworm-slim

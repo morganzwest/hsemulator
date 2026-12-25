@@ -1,0 +1,22 @@
+version: 1
+
+action:
+  type: python
+  entry: actions/score_lead.py
+
+fixtures:
+  - fixtures/hot-lead.json
+  - fixtures/cold-lead.json
+
+assertions:
+  ok:
+    eq: true
+  outputFields.score:
+    lt: 101
+
+snapshots:
+  enabled: true
+
+budgets:
+  duration_ms: 10000
+  memory_mb: 256

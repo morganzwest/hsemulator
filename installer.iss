@@ -25,6 +25,8 @@ SolidCompression=yes
 
 ArchitecturesInstallIn64BitMode=x64compatible
 PrivilegesRequired=lowest
+; Let new terminals pick up PATH without signing out
+ChangesEnvironment=yes
 
 ; --------------------------------------------------
 ; Files

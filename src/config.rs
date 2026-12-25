@@ -173,15 +173,11 @@ pub struct Budgets {
 /// Execution mode.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "lowercase")]
+#[derive(Default)]
 pub enum Mode {
+    #[default]
     Normal,
     Ci,
-}
-
-impl Default for Mode {
-    fn default() -> Self {
-        Mode::Normal
-    }
 }
 
 fn default_repeat() -> u32 {

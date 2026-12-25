@@ -34,9 +34,9 @@ Promotion assumes the workflow and action already exist.
 ### Initialise CI/CD
 
 ```bash
-hsemulate cicd init
-hsemulate cicd init action
-hsemulate cicd init action --branch main
+hsemulate cicd init js                         # or python
+hsemulate cicd init js action                  # also create a GitHub workflow
+hsemulate cicd init js action --branch main
 ```
 
 This scaffolds:
@@ -174,6 +174,9 @@ Promotion requires:
 - `.hsemulator/last-test.json` to exist
 - `ok: true`
 - `snapshots_ok: true` (unless disabled)
+- The action to be unchanged since that test run (unless `require_clean_tests` is `false`)
+
+Run `hsemulate test` and `hsemulate promote` from the project root. Only the most recent test run counts, so if you use `--config`, test and promote with the same one. `test` writes `.hsemulator/` to the current folder, and paths in `config.yaml` are read relative to it.
 
 Safety rules can be configured per target:
 
@@ -223,14 +226,16 @@ or
 
 ### Behaviour
 
-- If the existing hash matches → no-op
+- If the existing hash and runtime match → no-op
 - If the hash differs → normal update
 - If no marker exists:
 
   - Block promotion (default)
   - Allow only with `--force`
 
-This prevents accidental overwrites of unknown or manually edited code.
+This prevents accidental overwrites of code that hsemulator did not deploy.
+
+⚠️ It does **not** detect edits made in HubSpot to an action that still has its marker. The next promotion replaces them.
 
 ---
 
@@ -269,11 +274,11 @@ Generated workflows are intentionally minimal:
 
 ```yaml
 - name: Run tests
-  run: ./hsemulate test
+  run: ./hsemulator test
 
 - name: Promote
   if: success()
-  run: ./hsemulate promote production
+  run: ./hsemulator promote production
   env:
     HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
 ```

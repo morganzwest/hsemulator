@@ -1,11 +1,12 @@
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::tempdir;
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command as TokioCommand;
+use tokio::process::{Child, Command as TokioCommand};
 
 use crate::config::Config;
 use crate::engine::events::{ExecutionEvent, ExecutionEventKind};
@@ -13,7 +14,11 @@ use crate::engine::sink::EventSink;
 use crate::engine::ExecutionResult;
 use crate::execution_id::ExecutionId;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
-use crate::shim::{node_shim, python_shim};
+use crate::shim::{
+    action_failure, fail_if_crashed, node_shim, python_shim, strip_log_prefix,
+    take_reported_rss_kb, ERR_PREFIX,
+};
+use crate::util::canonical_path;
 
 /* ============================================================
    Public entrypoint
@@ -34,9 +39,8 @@ pub async fn execute_action(
         .as_ref()
         .context("Missing action configuration")?;
 
-    let action_file = PathBuf::from(&action.entry)
-        .canonicalize()
-        .context("Unable to resolve action entry")?;
+    let action_file =
+        canonical_path(Path::new(&action.entry)).context("Unable to resolve action entry")?;
 
     let mut runs: u64 = 0;
     let mut failures: Vec<String> = Vec::new();
@@ -59,7 +63,11 @@ pub async fn execute_action(
             let (output, metrics) =
                 invoke_once(&cfg, &execution_id, &action_file, &event, sink).await?;
 
-            if let Some(fields) = output.get("outputFields").and_then(|v| v.as_object()) {
+            // Actions report through a return value or through callback()
+            let fields = output["outputFields"]
+                .as_object()
+                .or_else(|| output["callback"]["outputFields"].as_object());
+            if let Some(fields) = fields {
                 output_fields = Some(fields.clone());
             }
 
@@ -73,9 +81,7 @@ pub async fn execute_action(
                 max_memory_kb = Some(max_memory_kb.map(|m| m.max(mem)).unwrap_or(mem));
             }
 
-            if !output.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                failures.push("Action returned ok=false".to_string());
-            }
+            failures.extend(action_failure(&output));
         }
     }
 
@@ -91,7 +97,7 @@ pub async fn execute_action(
         max_duration_ms,
         max_memory_kb,
         snapshots_ok: true,
-        outputFields: output_fields,
+        output_fields,
     })
 }
 
@@ -108,7 +114,60 @@ async fn invoke_once(
 ) -> Result<(Value, InvocationMetrics)> {
     let tmp = tempdir().context("Failed to create temp dir")?;
 
-    let event_path = tmp.path().join("event.json");
+    let start = Instant::now();
+    let mut child = spawn_action(cfg, action_file, event, tmp.path())?;
+
+    let pid = child.id().context("Failed to get child PID")?;
+    let mem = MemoryTracker::start(pid, Duration::from_millis(20));
+
+    let mut stdout_lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut stderr_lines = BufReader::new(child.stderr.take().unwrap()).lines();
+
+    let mut final_stdout = String::new();
+    let (mut stdout_open, mut stderr_open) = (true, true);
+
+    // Drain both streams fully: stdout can close while logs are still buffered.
+    while stdout_open || stderr_open {
+        tokio::select! {
+            line = stdout_lines.next_line(), if stdout_open => match line? {
+                Some(l) => final_stdout.push_str(&l),
+                None => stdout_open = false,
+            },
+            line = stderr_lines.next_line(), if stderr_open => match line? {
+                Some(l) => sink.emit(log_event(execution_id, &l)),
+                None => stderr_open = false,
+            },
+        }
+    }
+
+    let status = child.wait().await?;
+    let duration_ms = start.elapsed().as_millis();
+    let max_rss_kb = mem.stop_and_take();
+
+    let mut parsed: Value = serde_json::from_str(final_stdout.trim())
+        .with_context(|| format!("Action ended without a result ({status})"))?;
+    let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
+    fail_if_crashed(&mut parsed, status);
+
+    Ok((
+        parsed,
+        InvocationMetrics {
+            duration_ms,
+            max_rss_kb,
+        },
+    ))
+}
+
+/// Start the shim for an action, with stdout and stderr captured.
+///
+/// `workdir` receives the event and shim files and must outlive the process.
+pub(crate) fn spawn_action(
+    cfg: &Config,
+    action_file: &Path,
+    event: &Value,
+    workdir: &Path,
+) -> Result<Child> {
+    let event_path = workdir.join("event.json");
     std::fs::write(&event_path, serde_json::to_vec_pretty(event)?)
         .context("Failed to write event.json")?;
 
@@ -124,90 +183,27 @@ async fn invoke_once(
         _ => bail!("Unsupported action file extension: {}", ext),
     };
 
-    let shim_path = tmp.path().join(shim_name);
+    let shim_path = workdir.join(shim_name);
     std::fs::write(&shim_path, shim_code).context("Failed to write runner shim")?;
 
-    let mut cmd = TokioCommand::new(runtime);
-    cmd.arg(&shim_path)
-        .arg(action_file)
-        .arg(&event_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let spawn = |program: &str| {
+        TokioCommand::new(program)
+            .arg(&shim_path)
+            .arg(action_file)
+            .arg(&event_path)
+            .envs(&cfg.env)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    };
 
-    for (k, v) in &cfg.env {
-        cmd.env(k, v);
-    }
+    let child = match spawn(runtime) {
+        // Many Linux and macOS systems only provide `python3`
+        Err(e) if e.kind() == ErrorKind::NotFound && runtime == "python" => spawn("python3"),
+        other => other,
+    };
 
-    let start = Instant::now();
-    let mut child = cmd.spawn().context("Failed to spawn runtime")?;
-
-    let pid = child.id().context("Failed to get child PID")?;
-    let mem = MemoryTracker::start(pid, Duration::from_millis(20));
-
-    let mut stdout_lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut stderr_lines = BufReader::new(child.stderr.take().unwrap()).lines();
-
-    let mut final_stdout = String::new();
-
-    loop {
-        tokio::select! {
-            line = stdout_lines.next_line() => {
-                match line? {
-                    Some(l) => final_stdout.push_str(&l),
-                    None => break,
-                }
-            }
-            line = stderr_lines.next_line() => {
-    if let Some(l) = line? {
-        let msg = l.trim_start();
-
-        if let Some(rest) = msg.strip_prefix("__HSE_ERR__ ") {
-            sink.emit(ExecutionEvent {
-                execution_id: execution_id.clone(),
-                kind: ExecutionEventKind::Stderr,
-                timestamp: SystemTime::now(),
-                message: Some(rest.to_string()),
-            });
-        } else if let Some(rest) = msg.strip_prefix("__HSE_LOG__ ") {
-            sink.emit(ExecutionEvent {
-                execution_id: execution_id.clone(),
-                kind: ExecutionEventKind::Stdout,
-                timestamp: SystemTime::now(),
-                message: Some(rest.to_string()),
-            });
-        } else {
-            // Fallback: treat untagged stderr as INFO
-            sink.emit(ExecutionEvent {
-                execution_id: execution_id.clone(),
-                kind: ExecutionEventKind::Stdout,
-                timestamp: SystemTime::now(),
-                message: Some(msg.to_string()),
-            });
-        }
-    }
-}
-
-        }
-    }
-
-    let status = child.wait().await?;
-    let duration_ms = start.elapsed().as_millis();
-    let max_rss_kb = mem.stop_and_take();
-
-    if !status.success() {
-        bail!("Runtime exited with non-zero status");
-    }
-
-    let parsed: Value =
-        serde_json::from_str(final_stdout.trim()).context("Shim did not emit valid JSON")?;
-
-    Ok((
-        parsed,
-        InvocationMetrics {
-            duration_ms,
-            max_rss_kb,
-        },
-    ))
+    child.with_context(|| format!("Failed to start '{runtime}'. Is it installed and on PATH?"))
 }
 
 /* ============================================================
@@ -220,5 +216,21 @@ fn event(id: ExecutionId, kind: ExecutionEventKind) -> ExecutionEvent {
         kind,
         timestamp: SystemTime::now(),
         message: None,
+    }
+}
+
+/// Turn a line of action output into an event. Untagged lines count as stdout.
+fn log_event(id: &ExecutionId, line: &str) -> ExecutionEvent {
+    let kind = if line.starts_with(ERR_PREFIX) {
+        ExecutionEventKind::Stderr
+    } else {
+        ExecutionEventKind::Stdout
+    };
+
+    ExecutionEvent {
+        execution_id: id.clone(),
+        kind,
+        timestamp: SystemTime::now(),
+        message: Some(strip_log_prefix(line).to_string()),
     }
 }

@@ -5,24 +5,25 @@ use crate::cicd;
 use crate::cli::{Cli, Command};
 use crate::config::{Assertion, Budgets, Config, Mode, OutputMode};
 use crate::engine;
+use crate::engine::execute::spawn_action;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
 use crate::promote;
-use crate::shim::{node_shim, python_shim};
+use crate::shim::{action_failure, fail_if_crashed, strip_log_prefix, take_reported_rss_kb};
 use crate::snapshot::{compare_snapshot, load_snapshot, snapshot_path, write_snapshot};
-use crate::util::{ensure_dir, read_to_string, snapshot_key};
+use crate::util::{canonical_path, ensure_dir, read_to_string, snapshot_key};
 
 use anyhow::{bail, Context, Result};
 use chrono::Utc;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use tokio::process::Command as TokioCommand;
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::process::ChildStderr;
 
 #[derive(Debug)]
 pub(crate) struct ExecSummary {
@@ -40,6 +41,8 @@ struct LastTestResult {
     snapshots_ok: bool,
     max_duration_ms: Option<u128>,
     max_memory_kb: Option<u64>,
+    /// Hashes of the action sources that were tested, checked by `promote`.
+    tested_sources: Vec<String>,
     run_at: String,
 }
 
@@ -97,78 +100,107 @@ pub async fn run(cli: Cli) -> Result<()> {
             budget_time,
             budget_mem,
         } => {
-            let mut cfg = Config::load(&config)?;
+            let load = || -> Result<Config> {
+                let mut cfg = Config::load(&config)?;
 
-            // CLI overrides
-            if let Some(path) = action {
-                if let Some(action) = cfg.action.as_mut() {
+                // CLI overrides
+                if let (Some(path), Some(action)) = (&action, cfg.action.as_mut()) {
                     action.entry = path.to_string_lossy().to_string();
                 }
-            }
-            if !fixture.is_empty() {
-                cfg.fixtures = fixture
-                    .iter()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .collect();
-            }
-            if snapshot {
-                cfg.snapshots.enabled = true;
-            }
-            if watch {
-                cfg.watch = true;
-            }
-            if let Some(r) = repeat {
-                cfg.repeat = r;
-            }
-            if budget_time.is_some() || budget_mem.is_some() {
-                cfg.budgets = Some(resolve_budgets(
-                    cfg.budgets.clone(),
-                    budget_time,
-                    budget_mem,
-                ));
-            }
-
-            if cfg.watch {
-                execute_with_watch(config, assert).await
-            } else {
-                let summary = execute(cfg, assert).await?;
-
-                if !summary.ok {
-                    for f in &summary.failures {
-                        eprintln!("✖ {}", f);
-                    }
-                    bail!("Run failed");
+                if !fixture.is_empty() {
+                    cfg.fixtures = fixture
+                        .iter()
+                        .map(|p| p.to_string_lossy().to_string())
+                        .collect();
                 }
-                Ok(())
+                cfg.snapshots.enabled |= snapshot;
+                cfg.watch |= watch;
+                if let Some(r) = repeat {
+                    cfg.repeat = r;
+                }
+                if budget_time.is_some() || budget_mem.is_some() {
+                    cfg.budgets = Some(resolve_budgets(
+                        cfg.budgets.clone(),
+                        budget_time,
+                        budget_mem,
+                    ));
+                }
+                Ok(cfg)
+            };
+
+            let cfg = load()?;
+            if cfg.watch {
+                return execute_with_watch(&config, cfg, load, assert).await;
             }
+
+            if !execute_and_report(cfg, assert).await? {
+                bail!("Run failed");
+            }
+            Ok(())
         }
     }
+}
+
+/// Execute once and list the failures, unless the output already shows them.
+async fn execute_and_report(cfg: Config, assertion_file: Option<PathBuf>) -> Result<bool> {
+    let already_shown =
+        matches!(cfg.output.mode, OutputMode::Simple) && !matches!(cfg.mode, Mode::Ci);
+    let summary = execute(cfg, assertion_file).await?;
+
+    if !already_shown {
+        for f in &summary.failures {
+            eprintln!("✖ {}", f);
+        }
+    }
+    Ok(summary.ok)
 }
 
 /* ---------------- test mode (CI-first) ---------------- */
 
 async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
+    // Invalidate the previous result first, so an interrupted run cannot leave a
+    // stale pass behind for `promote`.
+    write_last_test_result(&LastTestResult {
+        ok: false,
+        snapshots_ok: false,
+        max_duration_ms: None,
+        max_memory_kb: None,
+        tested_sources: Vec::new(),
+        run_at: Utc::now().to_rfc3339(),
+    })?;
+
     // If the user explicitly passed a non-default config path, just run that config.
     // If they left it as default `config.yaml`, discover all configs recursively.
-    let configs = if config_arg == PathBuf::from("config.yaml") {
-        discover_configs()?
+    let mut any_fail = false;
+    let mut results: Vec<Value> = Vec::new();
+
+    let configs = if config_arg == Path::new("config.yaml") {
+        discover_configs().unwrap_or_else(|e| {
+            any_fail = true;
+            results.push(config_error(&config_arg, &e));
+            Vec::new()
+        })
     } else {
         vec![config_arg]
     };
 
-    let mut any_fail = false;
     let mut all_snapshots_ok = true;
     let mut max_duration_ms: Option<u128> = None;
     let mut max_memory_kb: Option<u64> = None;
 
-    let mut results: Vec<Value> = Vec::new();
+    let mut tested_sources: Vec<String> = Vec::new();
 
     for cfg_path in configs {
-        let mut cfg = Config::load(&cfg_path)?;
-        cfg.mode = Mode::Ci;
-        cfg.snapshots.enabled = true;
+        let (source_hash, summary) = match test_config(&cfg_path).await {
+            Ok(tested) => tested,
+            Err(e) => {
+                any_fail = true;
+                results.push(config_error(&cfg_path, &e));
+                continue;
+            }
+        };
+        tested_sources.push(source_hash);
 
-        let summary = execute(cfg, None).await?;
         if !summary.ok {
             any_fail = true;
         }
@@ -215,6 +247,7 @@ async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
         snapshots_ok: all_snapshots_ok,
         max_duration_ms,
         max_memory_kb,
+        tested_sources,
         run_at: Utc::now().to_rfc3339(),
     };
     write_last_test_result(&last)?;
@@ -226,11 +259,47 @@ async fn run_test_mode(config_arg: PathBuf) -> Result<()> {
     Ok(())
 }
 
+/// Test result for a config that could not be run.
+fn config_error(path: &Path, error: &anyhow::Error) -> Value {
+    serde_json::json!({
+        "config": path.to_string_lossy(),
+        "ok": false,
+        "failures": [format!("{error:#}")],
+    })
+}
+
+/// Test one config, returning the hash of the tested source with the result.
+async fn test_config(path: &Path) -> Result<(String, ExecSummary)> {
+    let mut cfg = Config::load(path)?;
+    cfg.mode = Mode::Ci;
+    cfg.snapshots.enabled = true;
+
+    let action = cfg
+        .action
+        .as_ref()
+        .context("Missing action configuration")?;
+    let source = read_to_string(Path::new(&action.entry))?;
+
+    Ok((promote::source_hash(&source), execute(cfg, None).await?))
+}
+
+/// Folders that never contain the user's own projects.
+fn is_ignored_dir(entry: &walkdir::DirEntry) -> bool {
+    let name = entry.file_name().to_string_lossy();
+    entry.depth() > 0
+        && entry.file_type().is_dir()
+        && (name.starts_with('.') || name == "node_modules" || name == "target")
+}
+
 fn discover_configs() -> Result<Vec<PathBuf>> {
     // Requires dependency: walkdir = "2.5"
     let mut configs = Vec::new();
 
-    for entry in walkdir::WalkDir::new(".") {
+    let entries = walkdir::WalkDir::new(".")
+        .into_iter()
+        .filter_entry(|e| !is_ignored_dir(e));
+
+    for entry in entries {
         let entry = entry?;
         if entry.file_name() == "config.yaml" {
             configs.push(entry.path().to_path_buf());
@@ -248,50 +317,88 @@ fn discover_configs() -> Result<Vec<PathBuf>> {
 
 /* ---------------- watch mode ---------------- */
 
-async fn execute_with_watch(config_path: PathBuf, assertion_file: Option<PathBuf>) -> Result<()> {
+async fn execute_with_watch(
+    config_path: &Path,
+    first: Config,
+    load: impl Fn() -> Result<Config>,
+    assertion_file: Option<PathBuf>,
+) -> Result<()> {
     let (tx, rx) = channel();
 
     let mut watcher: RecommendedWatcher =
         Watcher::new(tx, notify::Config::default()).context("Failed to initialise file watcher")?;
 
-    // Always watch the specific config file used
-    watcher.watch(&config_path, RecursiveMode::NonRecursive)?;
-
-    // Initial load so we can watch action + fixtures too
-    let cfg0 = Config::load(&config_path)?;
-
-    let action = cfg0.action.as_ref().expect("config validated");
-    watcher.watch(Path::new(&action.entry), RecursiveMode::NonRecursive)?;
-
-    for f in &cfg0.fixtures {
-        watcher.watch(Path::new(f), RecursiveMode::NonRecursive)?;
-    }
+    let mut watched_dirs = BTreeSet::new();
+    let mut files = BTreeSet::new();
+    let mut next = Ok(first);
 
     loop {
-        clear_screen();
-
-        // Reload config each run so edits to config.yaml apply immediately
-        let cfg = Config::load(&config_path)?;
-
-        match execute(cfg, assertion_file.clone()).await {
-            Ok(summary) => {
-                if summary.ok {
-                    eprintln!("OK");
-                } else {
-                    eprintln!("FAILED:");
-                    for f in summary.failures {
-                        eprintln!("  - {}", f);
-                    }
+        // Folders are watched rather than files, because many editors save by
+        // replacing the file, which ends a watch on the file itself.
+        if let Ok(cfg) = &next {
+            files = watched_files(config_path, cfg, assertion_file.as_deref());
+            for dir in files.iter().filter_map(|f| f.parent()) {
+                if watched_dirs.insert(dir.to_path_buf()) {
+                    watcher.watch(dir, RecursiveMode::NonRecursive)?;
                 }
-            }
-            Err(e) => {
-                eprintln!("Error: {e}");
             }
         }
 
-        // Block until something changes
-        let _ = rx.recv();
+        clear_screen();
+
+        let outcome = match next {
+            Ok(cfg) => execute_and_report(cfg, assertion_file.clone()).await,
+            Err(e) => Err(e),
+        };
+        match outcome {
+            Ok(true) => eprintln!("OK"),
+            Ok(false) => eprintln!("FAILED"),
+            Err(e) => eprintln!("Error: {e:#}"),
+        }
+
+        // Block until a relevant file changes, then let the save settle
+        loop {
+            let event = rx.recv().context("File watcher stopped")?;
+            if event.is_ok_and(|e| is_change_to(&e, &files)) {
+                break;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        while rx.try_recv().is_ok() {}
+
+        // Reload so edits to config.yaml apply, and keep going if it is invalid
+        next = load();
     }
+}
+
+fn watched_files(
+    config_path: &Path,
+    cfg: &Config,
+    assertion_file: Option<&Path>,
+) -> BTreeSet<PathBuf> {
+    let action = cfg.action.as_ref().map(|a| Path::new(&a.entry));
+    let assertions = assertion_file.or(cfg.assertions_file.as_deref().map(Path::new));
+
+    [Some(config_path), action, assertions]
+        .into_iter()
+        .flatten()
+        .chain(cfg.fixtures.iter().map(Path::new))
+        .filter_map(watch_path)
+        .collect()
+}
+
+/// Resolve a path to watch. The file itself may not exist yet, so that creating
+/// it triggers a run.
+fn watch_path(file: &Path) -> Option<PathBuf> {
+    let dir = file.parent().filter(|dir| !dir.as_os_str().is_empty());
+    let dir = canonical_path(dir.unwrap_or(Path::new("."))).ok()?;
+    Some(dir.join(file.file_name()?))
+}
+
+fn is_change_to(event: &notify::Event, files: &BTreeSet<PathBuf>) -> bool {
+    // Reading a file also produces events, so only react to actual changes
+    let changed = event.kind.is_modify() || event.kind.is_create() || event.kind.is_remove();
+    changed && event.paths.iter().any(|p| files.contains(p))
 }
 
 fn clear_screen() {
@@ -307,9 +414,8 @@ pub(crate) async fn execute(cfg: Config, assertion_file: Option<PathBuf>) -> Res
         .as_ref()
         .context("Missing action configuration")?;
 
-    let action_file = PathBuf::from(&action.entry)
-        .canonicalize()
-        .context("Unable to resolve action entry")?;
+    let action_file =
+        canonical_path(Path::new(&action.entry)).context("Unable to resolve action entry")?;
 
     let assertions_override = if let Some(path) = assertion_file {
         Some(load_external_assertions(&path)?)
@@ -371,9 +477,7 @@ pub(crate) async fn execute(cfg: Config, assertion_file: Option<PathBuf>) -> Res
 
             let mut failures = Vec::new();
 
-            if !output.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-                failures.push("Action returned ok=false".to_string());
-            }
+            failures.extend(action_failure(&output));
 
             // Assertions: CLI override wins, else config assertions
             let assertion_source = assertions_override.as_ref().unwrap_or(&cfg.assertions);
@@ -401,14 +505,17 @@ pub(crate) async fn execute(cfg: Config, assertion_file: Option<PathBuf>) -> Res
             // Snapshots
             if cfg.snapshots.enabled {
                 if baseline.is_none() {
-                    ensure_dir(Path::new("snapshots"))?;
-                    write_snapshot(&snap_path, &output)?;
-                    baseline = Some(output.clone());
+                    // A failed run is not worth comparing against
+                    if failures.is_empty() {
+                        ensure_dir(Path::new("snapshots"))?;
+                        write_snapshot(&snap_path, &output)?;
+                        baseline = Some(output.clone());
+                    }
                 } else if let Some(b) = &baseline {
                     if let Err(e) = compare_snapshot(b, &output) {
                         snapshots_ok = false;
                         failures.push(format!(
-                            "Snapshot mismatch ({}): {}",
+                            "Snapshot mismatch ({}):\n{}",
                             snap_path.display(),
                             e
                         ));
@@ -485,40 +592,11 @@ async fn invoke_once(
 ) -> Result<(Value, InvocationMetrics)> {
     let tmp = tempdir().context("Failed to create temp dir")?;
 
-    // Write event.json for shim
-    let event_path = tmp.path().join("event.json");
-    std::fs::write(&event_path, serde_json::to_vec_pretty(event)?)
-        .context("Failed to write event.json")?;
-
-    // Select runtime + shim by extension
-    let ext = action_file
-        .extension()
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_lowercase();
-
-    let (runtime, shim_name, shim_code) = match ext.as_str() {
-        "py" => (&cfg.runtime.python, "hs_python_runner.py", python_shim()),
-        "js" | "mjs" | "cjs" => (&cfg.runtime.node, "hs_node_runner.mjs", node_shim()),
-        _ => bail!("Unsupported action file extension: {}", ext),
-    };
-
-    let shim_path = tmp.path().join(shim_name);
-    std::fs::write(&shim_path, shim_code).context("Failed to write runner shim")?;
-
-    let mut cmd = TokioCommand::new(runtime);
-    cmd.arg(&shim_path)
-        .arg(action_file)
-        .arg(&event_path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit());
-
-    for (k, v) in &cfg.env {
-        cmd.env(k, v);
-    }
-
     let start = Instant::now();
-    let child = cmd.spawn().context("Failed to spawn runtime")?;
+    let mut child = spawn_action(cfg, action_file, event, tmp.path())?;
+
+    let stderr = child.stderr.take().context("Failed to capture stderr")?;
+    let logs = tokio::spawn(forward_logs(stderr));
 
     let pid = child.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
@@ -530,10 +608,13 @@ async fn invoke_once(
 
     let duration_ms = start.elapsed().as_millis();
     let max_rss_kb = mem.stop_and_take();
+    let _ = logs.await;
 
     let stdout = String::from_utf8(output.stdout).context("stdout not valid UTF-8")?;
-    let parsed: Value =
-        serde_json::from_str(stdout.trim()).context("Shim did not emit valid JSON")?;
+    let mut parsed: Value = serde_json::from_str(stdout.trim())
+        .with_context(|| format!("Action ended without a result ({})", output.status))?;
+    let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
+    fail_if_crashed(&mut parsed, output.status);
 
     Ok((
         parsed,
@@ -542,6 +623,18 @@ async fn invoke_once(
             max_rss_kb,
         },
     ))
+}
+
+/// Stream action logs to the terminal as they arrive, without internal tags.
+async fn forward_logs(stderr: ChildStderr) {
+    let mut reader = BufReader::new(stderr);
+    let mut buf = Vec::new();
+
+    while matches!(reader.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
+        let line = String::from_utf8_lossy(&buf);
+        eprintln!("{}", strip_log_prefix(line.trim_end_matches(['\r', '\n'])));
+        buf.clear();
+    }
 }
 
 /* ---------------- utilities ---------------- */
@@ -623,7 +716,7 @@ fn build_output_envelope(ctx: &RenderContext<'_>) -> Value {
     Value::Object(envelope)
 }
 
-fn select_simple_output<'a>(output: &'a Value) -> &'a Value {
+fn select_simple_output(output: &Value) -> &Value {
     if output.get("ok").and_then(|v| v.as_bool()) == Some(false) {
         if let Some(err) = output.get("error") {
             if !err.is_null() {
@@ -685,7 +778,7 @@ fn format_simple_output(ctx: &RenderContext<'_>, use_color: bool) -> Result<Stri
     let mem = ctx
         .metrics
         .max_rss_kb
-        .map(|v| format!("{}kb", v))
+        .map(|kb| format!("{:.1}MB", kb as f64 / 1024.0))
         .unwrap_or_else(|| "n/a".to_string());
     out.push_str(&format!("memory: {}\n", mem));
 
@@ -762,7 +855,10 @@ fn init_scaffold(language: Option<String>) -> Result<()> {
     }
 
     if !Path::new("assertions.json").exists() {
-        std::fs::write("assertions.json", default_assertions_json())?;
+        std::fs::write(
+            "assertions.json",
+            default_assertions_json(language.as_deref()),
+        )?;
         eprintln!("Created assertions.json");
     } else {
         eprintln!("assertions.json already exists (skipping)");
@@ -793,60 +889,66 @@ fn init_scaffold(language: Option<String>) -> Result<()> {
     Ok(())
 }
 
-fn default_assertions_json() -> &'static str {
-    r#"
-{
-  "callback.outputFields.success": { "eq": true },
-  "language": { "regex": "node|python" }
+fn is_python(language: Option<&str>) -> bool {
+    language.is_some_and(|l| matches!(l.to_lowercase().as_str(), "python" | "py"))
+}
+
+fn default_assertions_json(language: Option<&str>) -> &'static str {
+    // JS actions report through callback(), Python actions through their return value
+    if is_python(language) {
+        r#"{
+  "outputFields.success": { "eq": true },
+  "language": { "eq": "python" }
 }
 "#
+    } else {
+        r#"{
+  "callback.outputFields.success": { "eq": true },
+  "language": { "eq": "node" }
+}
+"#
+    }
 }
 
 fn default_config_yaml(language: Option<&str>) -> String {
-    match language.map(|l| l.to_lowercase()) {
-        Some(lang) if lang == "js" || lang == "javascript" => r#"
-version: 1
-
-action:
-  type: js
-  entry: actions/action.js
-
-fixtures:
-  - fixtures/event.json
-
-env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
-  HUBSPOT_BASE_URL: "https://api.hubapi.com"
-
-runtime:
-  node: node
-  python: python
-
-output:
-  mode: simple # simple | pretty | stdout | file
-
-snapshots:
-  enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
-"#
-        .trim_start()
-        .to_string(),
-
-        Some(lang) if lang == "py" || lang == "python" => r#"
-version: 1
-
+    let action = match language {
+        None => {
+            "\
+# Choose a language, then uncomment:
+# action:
+#   type: js # js | python
+#   entry: actions/action.js"
+        }
+        lang if is_python(lang) => {
+            "\
 action:
   type: python
-  entry: actions/action.py
+  entry: actions/action.py"
+        }
+        _ => {
+            "\
+action:
+  type: js
+  entry: actions/action.js"
+        }
+    };
+
+    format!(
+        r#"version: 1
+
+{action}
 
 fixtures:
   - fixtures/event.json
 
+# Uncomment once assertions.json describes your own action's output:
+# assertions_file: assertions.json
+
+# Passed to the action. Values here replace variables of the same name in your
+# shell, so keep real tokens out of version control.
 env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
   HUBSPOT_BASE_URL: "https://api.hubapi.com"
+  # HUBSPOT_TOKEN: "pat-your-token-here"
 
 runtime:
   node: node
@@ -857,44 +959,8 @@ output:
 
 snapshots:
   enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
 "#
-        .trim_start()
-        .to_string(),
-
-        _ => r#"
-version: 1
-
-# You can specify action language here or later when creating action files.:
-# action:
-#   type: [js|python]
-#   entry: actions/action.[js|py]
-
-fixtures:
-  - fixtures/event.json
-
-env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
-  HUBSPOT_BASE_URL: "https://api.hubapi.com"
-
-runtime:
-  node: node
-  python: python
-
-output:
-  mode: simple # simple | pretty | stdout | file
-
-snapshots:
-  enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
-"#
-        .trim_start()
-        .to_string(),
-    }
+    )
 }
 
 fn default_fixture_json() -> &'static str {

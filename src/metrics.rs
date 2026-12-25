@@ -13,7 +13,8 @@
 //!
 //! Notes:
 //! - Memory is sampled periodically (polling).
-//! - Extremely short-lived spikes may not be captured.
+//! - Extremely short-lived spikes may not be captured. The runtime shims also
+//!   report their own memory usage, and the runner uses the higher value.
 //! - If the platform or PID cannot be inspected, memory tracking
 //!   degrades gracefully and returns `None`.
 
@@ -70,8 +71,8 @@ impl MemoryTracker {
                 system.refresh_process(pid);
 
                 if let Some(process) = system.process(pid) {
-                    // RSS memory in KB (sysinfo contract)
-                    let mem_kb = process.memory();
+                    // sysinfo (>= 0.26) reports RSS in bytes
+                    let mem_kb = process.memory() / 1024;
 
                     if let Ok(mut guard) = max_clone.lock() {
                         if mem_kb > *guard {
@@ -114,5 +115,21 @@ impl MemoryTracker {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn peak_memory_is_reported_in_kilobytes() {
+        let tracker = MemoryTracker::start(std::process::id(), Duration::from_millis(5));
+        thread::sleep(Duration::from_millis(200));
+        let kb = tracker.stop_and_take().expect("own process is visible");
+
+        // This test binary uses a few MB. If bytes were mistaken for KB the
+        // value would be in the millions.
+        assert!((500..1_000_000).contains(&kb), "implausible RSS: {kb}kb");
     }
 }

@@ -1,0 +1,10 @@
+{
+  "object": { "objectType": "CONTACT", "objectId": 1001 },
+  "inputFields": {
+    "firstname": "  aDA ",
+    "lastname": "o'NEILL-smith",
+    "email": " Ada@Example.COM ",
+    "phone": "(07700) 900-123"
+  },
+  "portalId": 12345678
+}

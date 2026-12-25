@@ -46,10 +46,18 @@ jobs:
           python-version: "3.12"
       - run: cargo test --locked
 
+  # Also checks the oldest supported Rust version, which the Dockerfile pins
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t hsemulate .
+      - run: docker run --rm hsemulate sh -c "hsemulate init python && hsemulate test"
+
   # Downloadable builds of main, including the Windows installer
   package:
     if: github.event_name == 'push'
-    needs: [lint, test]
+    needs: [lint, test, docker]
     strategy:
       matrix:
         os: [ubuntu-latest, windows-latest]
@@ -58,7 +66,19 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked
+      # musl gives a static binary that runs on any distribution
+      - name: Build static Linux binary
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update && sudo apt-get install -y musl-tools
+          rustup target add x86_64-unknown-linux-musl
+          cargo build --release --locked --target x86_64-unknown-linux-musl
+          mkdir -p target/release
+          cp target/x86_64-unknown-linux-musl/release/hsemulate target/release/
+
+      - name: Build Windows binary
+        if: runner.os == 'Windows'
+        run: cargo build --release --locked
 
       - name: Build Windows installer
         if: runner.os == 'Windows'

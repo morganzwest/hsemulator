@@ -7,10 +7,7 @@ use axum::{
 };
 use std::env;
 
-pub async fn api_key_auth(
-    req: Request<Body>,
-    next: Next,
-) -> Response {
+pub async fn api_key_auth(req: Request<Body>, next: Next) -> Response {
     tracing::info!("api_key_auth called");
 
     let expected = match env::var("HSEMULATE_API_KEY") {

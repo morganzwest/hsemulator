@@ -1,3 +1,6 @@
+use crate::engine::events::ExecutionEvent;
+use crate::promote::promote_inline;
+use crate::types::PromoteRequest;
 use crate::{
     auth::api_key_auth,
     config::Config,
@@ -8,10 +11,7 @@ use crate::{
     },
     inline::InlineConfig,
 };
-use crate::types::PromoteRequest;
 use serde_json::json;
-use crate::promote::promote_inline;
-use crate::engine::events::ExecutionEvent;
 
 use axum::{
     body::Body,
@@ -23,14 +23,15 @@ use axum::{
     Json, Router,
 };
 
+use axum::extract::DefaultBodyLimit;
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
-use tower_http::{cors::{Any, CorsLayer}, trace::TraceLayer};
+use tower_http::{
+    cors::{Any, CorsLayer},
+    trace::TraceLayer,
+};
 use tracing::Span;
-use axum::extract::DefaultBodyLimit;
-
-
 
 /* ---------------- server ---------------- */
 
@@ -46,7 +47,7 @@ pub async fn serve(addr: &str) -> anyhow::Result<()> {
     let protected = Router::new()
         .route("/execute", post(execute))
         .route("/validate", post(validate))
-    .route("/promote", post(promote))
+        .route("/promote", post(promote))
         .layer(middleware::from_fn(api_key_auth));
 
     let app = Router::new()
@@ -103,9 +104,7 @@ async fn health() -> &'static str {
 }
 
 #[debug_handler]
-async fn promote(
-    Json(req): Json<crate::types::PromoteRequest>
-) -> impl IntoResponse {
+async fn promote(Json(req): Json<crate::types::PromoteRequest>) -> impl IntoResponse {
     // 1. Validate selector
     if req.selector.selector_type != "secret" {
         return (
@@ -115,7 +114,7 @@ async fn promote(
                 "error": "Only selector.type = 'secret' is supported"
             })),
         )
-        .into_response();
+            .into_response();
     }
 
     // 2. Validate token presence
@@ -127,7 +126,7 @@ async fn promote(
                 "error": "hubspot_token must be provided"
             })),
         )
-        .into_response();
+            .into_response();
     }
 
     // 3. Promote
@@ -150,11 +149,9 @@ async fn promote(
                 "error": e.to_string()
             })),
         )
-        .into_response(),
+            .into_response(),
     }
 }
-
-
 
 #[debug_handler]
 async fn execute(Json(req): Json<ExecuteRequest>) -> impl IntoResponse {
@@ -191,8 +188,6 @@ async fn execute(Json(req): Json<ExecuteRequest>) -> impl IntoResponse {
             .into_response(),
     }
 }
-
-
 
 #[debug_handler]
 async fn validate(Json(cfg): Json<Config>) -> impl IntoResponse {

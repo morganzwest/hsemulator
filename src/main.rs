@@ -21,6 +21,7 @@ mod cli;
 mod config;
 mod engine;
 mod execution_id;
+mod inline;
 mod metrics;
 mod promote;
 mod runner;
@@ -28,9 +29,8 @@ mod runtime;
 mod shim;
 mod sinks;
 mod snapshot;
-mod util;
 mod types;
-mod inline;
+mod util;
 
 use anyhow::Result;
 use clap::Parser;

@@ -3,9 +3,7 @@ use std::collections::BTreeMap;
 
 use std::path::Path;
 
-use crate::config::{
-    Action, ActionType, Config, Mode, OutputConfig, Runtime, SnapshotConfig,
-};
+use crate::config::{Action, ActionType, Config, Mode, OutputConfig, Runtime, SnapshotConfig};
 
 impl InlineConfig {
     /// Convert an InlineConfig into a filesystem-backed Config
@@ -17,10 +15,7 @@ impl InlineConfig {
                     InlineLanguage::Js => ActionType::Js,
                     InlineLanguage::Python => ActionType::Python,
                 },
-                entry: root
-                    .join(&self.action.entry)
-                    .to_string_lossy()
-                    .to_string(),
+                entry: root.join(&self.action.entry).to_string_lossy().to_string(),
             }),
 
             fixtures: self
@@ -53,7 +48,6 @@ impl InlineConfig {
         }
     }
 }
-
 
 #[derive(Debug, Deserialize)]
 pub struct InlineConfig {

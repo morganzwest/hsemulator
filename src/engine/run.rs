@@ -1,6 +1,7 @@
 use anyhow::Result;
 
 use crate::engine::sink::EventSink;
+use crate::inline::InlineConfig;
 use crate::{
     config::Config,
     engine::{
@@ -14,10 +15,9 @@ use crate::{
     execution_id::ExecutionId,
     sinks::collecting::CollectingEventSink,
 };
-use crate::inline::InlineConfig;
-use tempfile::tempdir;
 use std::fs;
 use std::path::Path;
+use tempfile::tempdir;
 
 /// CLI / file-based execution
 pub async fn run_execution(

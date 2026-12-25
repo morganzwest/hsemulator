@@ -3,15 +3,15 @@
 use crate::config::Config;
 use crate::util::read_to_string;
 
+use crate::types::PromoteSelector;
 use anyhow::{bail, Context, Result};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde::Deserialize;
+use serde_json::json;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use crate::types::PromoteSelector;
-use serde_json::json;
 
 const HUBSPOT_BASE_URL: &str = "https://api.hubapi.com";
 
@@ -743,12 +743,8 @@ pub async fn promote_inline(
     }
 
     // Build payload
-    let updated_flow = build_updated_flow_payload(
-        &flow,
-        action_index,
-        &promoted_source,
-        runtime_override,
-    )?;
+    let updated_flow =
+        build_updated_flow_payload(&flow, action_index, &promoted_source, runtime_override)?;
 
     if dry_run {
         return Ok(json!({

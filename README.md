@@ -20,15 +20,21 @@ You need Node.js for JavaScript actions or Python 3 for Python actions.
 winget install MorganZWest.HSEmulate
 ```
 
+Open a new terminal so it finds the command, then in an empty folder:
+
 ```bash
 hsemulate init js     # or: init python
 hsemulate run         # run the action once
 hsemulate run --watch # re-run whenever you save
 ```
 
-Then replace `actions/action.js` with your own code and `fixtures/event.json` with a real event.
+To use your own action:
 
-The first run saves the output as a snapshot, and later runs fail if it changes. If a change is intentional, delete the file in `snapshots/` and run again.
+1. Replace `actions/action.js` with your code and `fixtures/event.json` with a real event.
+2. Install any packages it imports, such as `npm install @hubspot/api-client`.
+3. Delete the `snapshots/` folder, which holds the example's output, and run again.
+
+The first passing run saves the output as a snapshot, and later runs fail if it changes. If a change is intentional, delete the snapshot and run again.
 
 ### Other ways to install
 

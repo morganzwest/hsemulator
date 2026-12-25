@@ -174,6 +174,9 @@ Promotion requires:
 - `.hsemulator/last-test.json` to exist
 - `ok: true`
 - `snapshots_ok: true` (unless disabled)
+- The action to be unchanged since that test run (unless `require_clean_tests` is `false`)
+
+Run `hsemulate test` and `hsemulate promote` from the project root. `test` writes `.hsemulator/` to the current folder, and paths in `config.yaml` are read relative to it.
 
 Safety rules can be configured per target:
 
@@ -223,7 +226,7 @@ or
 
 ### Behaviour
 
-- If the existing hash matches → no-op
+- If the existing hash and runtime match → no-op
 - If the hash differs → normal update
 - If no marker exists:
 

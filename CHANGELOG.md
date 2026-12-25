@@ -12,13 +12,24 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `console.info`, `console.debug`, `console.dir` and direct writes to stdout no longer break a run. Neither does `print` at the top level of a Python file.
 - `console.log` prints objects properly instead of `[object Object]`.
 - The `assertions.json` created by `init python` now matches what Python actions return.
+- JavaScript actions that call `callback` after `main` returns now finish properly.
+- `process.exit()`, `sys.exit()` and errors thrown in timers are reported as failures with a clear message.
+- Failed runs are no longer saved as snapshots.
+- `test` prints JSON even when a project can't be loaded, no longer leaves an old pass behind for `promote`, and ignores `config.yaml` files inside `node_modules`.
+- `promote` refuses code that changed after it was tested, and deploys runtime-only changes.
+- Watch mode notices saves from editors that replace the file, and survives invalid YAML or JSON.
+- `{ "exists": false }` works in assertions.
+- `cicd init <language> action` works when `cicd.yaml` already exists.
+- The Windows installer makes `hsemulate` available in new terminals without signing out.
 - HTTP runtime: `runtime` can be left out of `/execute` requests, and trailing log lines are no longer lost.
 
 ### Changed
 
 - Terminal output no longer shows internal log tags or `\\?\` path prefixes, and shows memory in MB.
 - Snapshot failures list only the values that changed, and `run` no longer prints each failure twice.
-- A missing Node or Python installation gives a clear error.
+- A missing Node or Python installation gives a clear error, and `python3` is used if there is no `python`.
+- HTTP runtime: an action with a syntax error returns `200` with `"ok": false`, like any other failing action.
+- The Linux download is a static binary that runs on any x64 distribution, and building from source no longer needs OpenSSL.
 - `init` no longer adds a placeholder `HUBSPOT_TOKEN`, which overrode the real one in CI.
 
 ### Added

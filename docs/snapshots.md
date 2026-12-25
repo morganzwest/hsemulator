@@ -85,7 +85,7 @@ Folders are not part of the key, so give fixtures unique file names: `a/event.js
 
 On the **first run** with snapshots enabled:
 
-- If no snapshot exists:
+- If no snapshot exists and the action, assertions and budgets all passed:
 
   - The current output is written as the baseline
   - The snapshot check passes

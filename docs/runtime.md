@@ -297,7 +297,7 @@ If `mode` is omitted, it defaults to `execute`.
 }
 ```
 
-Event kinds are `ExecutionCreated`, `ValidationStarted`, `ExecutionStarted`, `Stdout`, `Stderr` and `ExecutionFinished`. If the action throws, the response is still `200`, with `"ok": false` in `result`.
+Event kinds are `ExecutionCreated`, `ValidationStarted`, `ExecutionStarted`, `Stdout`, `Stderr` and `ExecutionFinished`. If the action throws or can't be loaded, the response is still `200`, with `"ok": false` in `result`.
 
 ---
 

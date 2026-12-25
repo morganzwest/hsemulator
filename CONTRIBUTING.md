@@ -4,7 +4,7 @@ Bug reports, ideas and pull requests are welcome. For anything large, please ope
 
 ## Setup
 
-You need stable [Rust](https://rustup.rs), plus Node.js and Python 3 on your `PATH`: the tests run real actions. On Linux you also need `pkg-config` and the OpenSSL headers (`libssl-dev` on Debian and Ubuntu).
+You need stable [Rust](https://rustup.rs), plus Node.js and Python 3 on your `PATH`: the tests run real actions.
 
 ```bash
 git clone https://github.com/morganzwest/hsemulator
@@ -49,3 +49,4 @@ cargo test
 1. Update the version in `Cargo.toml`, `Cargo.lock` and `installer.iss`, and date the changelog entry.
 2. Push a matching tag, such as `v0.4.2`. The release workflow refuses a tag that doesn't match.
 3. Review and publish the draft release. Scoop updates automatically.
+4. Submit the new installer to winget: `wingetcreate update MorganZWest.HSEmulate --version <version> --urls <installer URL> --submit`.

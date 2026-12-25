@@ -80,11 +80,11 @@ With [Rust](https://rustup.rs) installed:
 cargo install --git https://github.com/morganzwest/hsemulator
 ```
 
-On Linux this also needs `pkg-config` and the OpenSSL headers.
-
 ---
 
 ### Verify installation
+
+Open a new terminal so it picks up the updated `PATH`, then run:
 
 ```bash
 hsemulate --version
@@ -121,7 +121,7 @@ hsemulate run
 You should see:
 
 * The action being executed
-* Logs streamed to stdout
+* The action's logs, streamed to stderr
 * A success summary
 
 If this works, your environment is correctly set up.
@@ -133,11 +133,13 @@ If this works, your environment is correctly set up.
 The typical workflow is:
 
 1. Paste your HubSpot custom code into `actions/`
-2. Capture a real HubSpot event as a fixture
-3. Run locally with `hsemulate run`
-4. Add assertions or snapshots
-5. Iterate until deterministic and correct
-6. Paste the same code back into HubSpot
+2. Install any packages it imports, such as `npm install @hubspot/api-client` or `pip install hubspot-api-client`
+3. Capture a real HubSpot event as a fixture
+4. Delete the `snapshots/` folder if you ran the example first, because it holds the example's output
+5. Run locally with `hsemulate run`
+6. Add assertions or snapshots
+7. Iterate until deterministic and correct
+8. Paste the same code back into HubSpot
 
 No code changes are required between local and HubSpot execution.
 
@@ -146,7 +148,7 @@ No code changes are required between local and HubSpot execution.
 ## Requirements
 
 * **Node.js** for JavaScript actions
-* **Python 3** for Python actions
+* **Python 3** for Python actions (`python3` is used if there is no `python` command)
 
 The runtimes must be available on your system `PATH`.
 

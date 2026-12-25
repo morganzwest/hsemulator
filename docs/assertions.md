@@ -121,7 +121,7 @@ Both are exclusive, and fail if the value is not a number.
 }
 ```
 
-Fails if the value is missing or `null`.
+Fails if the value is missing or `null`. Use `"exists": false` to check the opposite.
 
 ---
 

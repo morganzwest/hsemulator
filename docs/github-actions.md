@@ -135,13 +135,13 @@ This token must have permission to update workflows containing the target custom
 
 Promotion in GitHub Actions is automatically gated by:
 
-1. `hsemulator test`
+1. `hsemulate test`
 2. `.hsemulator/last-test.json`
 3. Safety rules defined in `cicd.yaml`
 
 Promotion will **not run** if:
 
-* Tests fail
+* Tests fail, or the action changed after they ran
 * Snapshots mismatch
 * Duration or memory exceed configured limits
 * The target action cannot be resolved

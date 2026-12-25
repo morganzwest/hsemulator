@@ -139,9 +139,18 @@ Watch mode:
 
 - Clears the screen between runs
 - Prints a minimal pass/fail summary
-- Never exits
+- Keeps running if a save leaves the config or fixture invalid, and tries again on the next save
 
 This is intended for tight local iteration.
+
+---
+
+## How an Action Finishes
+
+- **JavaScript:** a run ends when `main` finishes. If it returned nothing and `callback` hasn't been called yet, hsemulator waits for `callback`, or for Node to have no work left.
+- **Python:** a run ends when `main` returns.
+
+Calling `process.exit()` or `sys.exit()` fails the run, because no result was returned.
 
 ---
 

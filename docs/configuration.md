@@ -68,7 +68,7 @@ budgets:
 
 Configuration schema version.
 
-Currently must be set to `1`.
+Set this to `1`, the only version so far.
 
 ---
 

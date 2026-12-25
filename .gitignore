@@ -19,3 +19,6 @@
 /snapshots
 /scoop
 .hsemulator
+
+# Python
+__pycache__/

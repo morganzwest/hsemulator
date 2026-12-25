@@ -10,9 +10,23 @@ permissions:
 
 jobs:
   # -------------------------
+  # Refuse tags that do not match the crate and installer version
+  # -------------------------
+  check-version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare tag with Cargo.toml and installer.iss
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          grep -qx "version = \"${VERSION}\"" Cargo.toml || { echo "::error::Cargo.toml is not at ${VERSION}"; exit 1; }
+          grep -qx "AppVersion=${VERSION}" installer.iss || { echo "::error::installer.iss is not at ${VERSION}"; exit 1; }
+
+  # -------------------------
   # Build artifacts
   # -------------------------
   build:
+    needs: check-version
     strategy:
       matrix:
         os: [windows-latest, ubuntu-latest]
@@ -24,7 +38,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: Build Rust binary
-        run: cargo build --release
+        run: cargo build --release --locked
 
       # -------------------------
       # Windows installer (Inno)

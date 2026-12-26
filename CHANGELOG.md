@@ -32,7 +32,7 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - Snapshot failures list only the values that changed, and `run` no longer prints each failure twice.
 - A missing Node or Python installation gives a clear error, and `python3` is used if there is no `python`.
 - HTTP runtime: an action with a syntax error returns `200` with `"ok": false`, like any other failing action.
-- The Linux download is a static binary that runs on any x64 distribution, and building from source no longer needs OpenSSL.
+- The Linux download is a static binary that runs on any x64 distribution, and building from source needs Rust 1.85 or later but no longer needs OpenSSL.
 - `init` no longer adds a placeholder `HUBSPOT_TOKEN`, which overrode the real one in CI.
 
 ### Security

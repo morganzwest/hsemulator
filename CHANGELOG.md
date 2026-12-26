@@ -4,6 +4,8 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 
 ## Unreleased
 
+## 0.4.2 - 2026-12-26
+
 ### Fixed
 
 - Memory was reported about 1,000 times too high, so any realistic memory budget failed.
@@ -32,6 +34,10 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - HTTP runtime: an action with a syntax error returns `200` with `"ok": false`, like any other failing action.
 - The Linux download is a static binary that runs on any x64 distribution, and building from source no longer needs OpenSSL.
 - `init` no longer adds a placeholder `HUBSPOT_TOKEN`, which overrode the real one in CI.
+
+### Security
+
+- Updated `rustls`, `rustls-webpki`, `quinn-proto`, `bytes` and `rand` to versions without known vulnerabilities.
 
 ### Added
 

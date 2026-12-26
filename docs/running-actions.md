@@ -1,228 +1,121 @@
-# Running Actions
+# Running actions
 
-This page describes how hsemulator executes actions, how CLI flags interact with `config.yaml`, and how runs behave internally.
+There are two ways to run an action:
 
-All behaviour described here matches the actual execution model.
+- `hsemulate run` is for working on it.
+- `hsemulate test` is for CI, and for checking everything before you deploy.
 
----
+Both really run your code. If it calls HubSpot or another service, those calls are real.
 
-## Basic Execution
-
-From the project root:
-
-```bash
-hsemulate run
-```
-
-This will:
-
-1. Load `config.yaml`
-2. Apply any CLI overrides
-3. Execute the action once per fixture
-4. Apply assertions, snapshots, and budgets
-5. Emit output according to `output.mode`
-6. Exit non-zero if any failure occurs
-
-If any fixture or run fails, the command exits with an error.
-
----
-
-## Command Variants
-
-### `run` (default)
+## `hsemulate run`
 
 ```bash
 hsemulate run
 ```
 
-- Uses a single `config.yaml`
-- Human-oriented output (unless overridden)
-- Fails immediately on errors
+This runs the action once for each fixture in `config.yaml`, applies your checks and shows every result, even if one fails. If the action needs editing, add `--watch`.
 
----
+Flags replace the matching setting in `config.yaml` for that run:
 
-### `test` (CI mode)
+| Flag | Replaces |
+| --- | --- |
+| `--config <file>`, `-c` | Which config file to use (default `config.yaml`) |
+| `--action <file>` | `action.entry` |
+| `--fixture <file>` | `fixtures`. Repeat the flag for several files. |
+| `--assert <file>` | `assertions` and `assertions_file` |
+| `--snapshot` | Turns `snapshots.enabled` on |
+| `--watch` | Turns `watch` on |
+| `--repeat <n>` | `repeat` |
+| `--budget-time <ms>` | `budgets.duration_ms` |
+| `--budget-mem <mb>` | `budgets.memory_mb` |
 
-```bash
-hsemulate test
-```
+`config.yaml` itself must still be valid, including the parts you replace.
 
-CI-first mode with different semantics:
-
-- Recursively discovers **all** `config.yaml` files
-- Forces:
-
-  - `mode = ci`
-  - `snapshots.enabled = true`
-
-- Always emits **one stable JSON blob**
-- Sends the action's own logs to standard error only
-- Fails fast on the first failing run per config
-
-This is the recommended entry point for CI pipelines.
-
----
-
-## Fixtures and Repeats
-
-### Multiple Fixtures
-
-```yaml
-fixtures:
-  - fixtures/event_1.json
-  - fixtures/event_2.json
-```
-
-Execution behaviour:
-
-- Each fixture is executed independently
-- Failures are reported with fixture context
-- Any failure causes the overall run to fail
-
----
-
-### Repeated Runs (Flaky Detection)
-
-```yaml
-repeat: 5
-```
-
-Or via CLI:
-
-```bash
-hsemulate run --repeat 5
-```
-
-Behaviour:
-
-- Each fixture is executed `repeat` times
-- Assertions and snapshots are applied per run
-- Failures are aggregated
-- Used to detect non-deterministic behaviour
-
-There is no warning-only mode. Flaky behaviour is treated as a failure.
-
----
-
-## CLI Overrides
-
-CLI flags override `config.yaml` values at runtime.
-
-Supported overrides:
-
-- `--action <path>` → overrides `action.entry`
-- `--fixture <path>` (repeatable) → overrides `fixtures`
-- `--snapshot` → forces `snapshots.enabled = true`
-- `--watch` → enables watch mode
-- `--repeat <n>` → overrides `repeat`
-- `--budget-time <ms>` → overrides `budgets.duration_ms`
-- `--budget-mem <mb>` → overrides `budgets.memory_mb`
-- `--assert <file>` → overrides the assertions source
-
-Overrides are applied before execution and do not mutate `config.yaml`.
-
----
-
-## Watch Mode
+### Watch mode
 
 ```bash
 hsemulate run --watch
 ```
 
-Watch mode:
+This runs the action again whenever you save `config.yaml`, the action, a fixture or your assertions file. If a save leaves one of them invalid, it shows the error and waits for the next save. Press `Ctrl+C` to stop.
 
-- Re-runs on changes to:
+It does not watch other files that your action imports.
 
-  - `config.yaml`
-  - Action entry file
-  - Fixture files
+### Repeat runs
 
-- Clears the screen between runs
-- Prints a minimal pass/fail summary
-- Keeps running if a save leaves the config or fixture invalid, and tries again on the next save
+```bash
+hsemulate run --repeat 25
+```
 
-This is intended for tight local iteration.
+This runs each fixture 25 times and fails if any run fails. With snapshots on, it also fails if the output varies between runs, which makes it a good way to find flaky actions.
 
----
+## `hsemulate test`
 
-## How an Action Finishes
+```bash
+hsemulate test
+```
 
-- **JavaScript:** hsemulator waits for `main` to finish, for `callback` if there are no `outputFields` yet, and for any remaining timers or requests.
-- **Python:** a run ends when `main` returns.
+`test` differs from `run` in four ways:
 
-Calling `process.exit()` or `sys.exit()` before then fails the run. So does an error thrown after the result, such as in a timer.
+- It tests every `config.yaml` in the current folder and those below it, skipping `node_modules`, `target` and folders starting with a dot. Use `--config <file>` to test just one.
+- Snapshots are always on.
+- It stops at the first failing run in each config, then moves on to the next config. Fix that failure and test again to see any others.
+- It always prints one line of JSON, whatever `output.mode` says.
 
----
+Formatted for reading, that line looks like this:
 
-## Execution Model (Per Run)
+```json
+{
+  "ok": false,
+  "results": [
+    {
+      "config": "./config.yaml",
+      "failures": [
+        "[fixtures/event.json] Snapshot mismatch (snapshots/action.event.snapshot.json):\n  callback.outputFields.success: expected true, got false"
+      ],
+      "max_duration_ms": 83,
+      "max_memory_kb": 57940,
+      "ok": false,
+      "runs": 1,
+      "snapshots_ok": false
+    }
+  ]
+}
+```
 
-For each fixture and repeat iteration, hsemulator:
+`runs` is the number of runs per fixture. If a config can't be loaded or the action can't start, its entry only has `config`, `ok` and `failures`.
 
-1. Writes the fixture JSON to a temporary directory
-2. Selects runtime based on file extension:
+`test` also saves a summary to `.hsemulator/last-test.json`, which [`promote`](cicd-promotion.md#the-test-gate) checks.
 
-   - `.js`, `.mjs`, `.cjs` → Node
-   - `.py` → Python
+## What happens in a run
 
-3. Injects environment variables
-4. Executes the runtime shim
-5. Captures:
+1. The fixture is passed to `main` in a new Node or Python process.
+2. The action's logs are shown. Python's `print` output appears once `main` ends.
+3. The result is checked in this order: the action succeeded, [assertions](assertions.md), [budgets](budgets.md), then the [snapshot](snapshots.md).
 
-   - Structured JSON output
-   - Execution time
-   - Peak memory usage
+Every kind of check is applied, so one run can report several failures.
 
-6. Applies checks in this order:
+### When an action is finished
 
-   1. `ok == true`
-   2. Assertions
-   3. Budgets
-   4. Snapshots
+- **JavaScript:** hsemulator waits for `main` to finish. If it returned no `outputFields`, it also waits for `callback`. Remaining timers and requests are left to finish too.
+- **Python:** the run ends when `main` returns.
 
-7. Emits output
-8. Aggregates failures
+There is no time limit, so an action that loops forever runs until you press `Ctrl+C`.
 
----
+### When an action fails
 
-## Output Emission Rules
+A run fails if the action:
 
-Output behaviour depends on execution context and `output.mode`:
+- throws an error, even in a timer after it returned its result
+- calls `process.exit()` or `sys.exit()` before it has returned a result
+- can't be loaded, for example because of a syntax error or a missing package
+- waits for a promise that never resolves
+- returns something that isn't valid JSON
 
-- Local runs emit human-readable output unless `output.mode = file`
-- `output.mode = file` writes JSON to disk and emits nothing to stdout
-- CI mode emits a single JSON blob only
-- Watch mode emits minimal pass/fail status
+## Exit codes
 
-Assertions, snapshots, and budgets always run regardless of output mode.
-
----
-
-## Exit Codes
-
-Exit codes are stable and CI-friendly:
-
-- `0` – All fixtures and runs passed
-- `1` – Any failure (assertion, snapshot, budget, or runtime error)
-
-CI mode always exits non-zero on failure.
-
----
-
-## Determinism Expectations
-
-hsemulator is intentionally strict.
-
-To avoid failures:
-
-- Avoid random or time-based logic
-- Use assertions instead of snapshots for actions with changing output
-- Treat flaky behaviour as a defect, not a warning
-
----
-
-## Summary
-
-- `run` is developer-focused and interactive
-- `test` is CI-first and JSON-only
-- CLI overrides are explicit and deterministic
-- Failures are contextual, aggregated, and fatal
+| Code | Meaning |
+| --- | --- |
+| `0` | Everything passed |
+| `1` | A run or check failed, or something couldn't be loaded |
+| `2` | The command was typed incorrectly, such as an unknown flag |

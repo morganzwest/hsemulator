@@ -1,10 +1,7 @@
 # -- Project information -----------------------------------------------------
 
-project = "HubSpot Emulator"
+project = "hsemulator"
 author = "Morgan West"
-
-# Optional but recommended
-release = "latest"
 
 
 # -- General configuration ---------------------------------------------------
@@ -13,20 +10,15 @@ extensions = [
     "myst_parser",
 ]
 
-myst_enable_extensions = [
-    "colon_fence",
-]
+# Give headings anchors, so pages can link to sections
+myst_heading_anchors = 3
 
-templates_path = ["_templates"]
-
-exclude_patterns = []
+exclude_patterns = ["_build"]
 
 
 # -- HTML output -------------------------------------------------------------
 
 html_theme = "furo"
-
-html_static_path = ["_static"]
 
 html_theme_options = {
     "source_repository": "https://github.com/morganzwest/hsemulator",

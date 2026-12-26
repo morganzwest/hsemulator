@@ -1,111 +1,91 @@
-# CI/CD and Promotion
+# Promotion
 
-CI/CD Promotion enables **safe, test-gated deployment of HubSpot custom code actions** directly from `hsemulator`.
+`hsemulate promote` copies your tested action into a HubSpot workflow, so you don't have to paste it by hand.
 
-It allows code that has been **tested locally and in CI** to be **promoted into existing HubSpot workflows** without manual copy/paste, while enforcing deterministic safety checks.
+It updates a custom code action that **already exists**. It doesn't create workflows or actions, and it changes the live workflow straight away.
 
-This feature turns `hsemulator` from a local runner into a **complete developer workflow**.
+## Set it up
 
----
-
-## What Promotion Is (and Is Not)
-
-### Promotion **is**:
-
-- A controlled update of **existing** HubSpot custom code actions
-- Gated by local or CI test results
-- Deterministic and explicit
-- Driven by configuration, not flags
-- Designed for Git-based workflows
-
-### Promotion **is not**:
-
-- A workflow designer
-- A general HubSpot automation tool
-- A way to create actions or workflows
-- A blind deployment mechanism
-
-Promotion assumes the workflow and action already exist.
-
----
-
-## Commands
-
-### Initialise CI/CD
+### 1. Create the settings file
 
 ```bash
-hsemulate cicd init js                         # or python
-hsemulate cicd init js action                  # also create a GitHub workflow
-hsemulate cicd init js action --branch main
+hsemulate cicd init js     # or: python
 ```
 
-This scaffolds:
+This creates `.hsemulator/cicd.yaml`. To create a GitHub workflow as well, see [GitHub Actions](github-actions.md).
 
+### 2. Identify the action
+
+Fill in two values in `cicd.yaml`:
+
+- **`workflow_id`**: open the workflow in HubSpot and copy the second ID in the URL.
+- **`selector.value`**: the name of a secret that only this action uses. hsemulator finds the action by it. If there isn't one, add a secret to the action in HubSpot, with a name such as `HS_ACTION__RENAME_CONTACT`. Its value isn't used.
+
+### 3. Remove the `runtime` line
+
+`runtime` sets the Node or Python version in HubSpot each time you promote. The generated value is `NODE20X` or `PYTHON39`, which HubSpot is [retiring](https://developers.hubspot.com/docs/api-reference/latest/automation/workflow-actions/custom-code-actions). Delete the line to keep the version selected in HubSpot.
+
+If that version is Node.js 24, your action must [return its result](getting-started.md#return-the-result-in-javascript) instead of using `callback()`.
+
+### 4. Provide a token
+
+Create a HubSpot private app token with the `automation` scope. Set it as `HUBSPOT_TOKEN`, in your shell or in a `.env` file that you don't commit:
+
+```text
+HUBSPOT_TOKEN=pat-your-token-here
 ```
-.hsemulator/
-  cicd.yaml
-.github/
-  workflows/
-    hsemulator.yml   # optional
-```
 
----
+You can then delete the `hubspot` section of `cicd.yaml`. It can hold a token, used only when `HUBSPOT_TOKEN` isn't set, but it's easy to commit by accident.
 
-### Promote Code
+### 5. Promote for the first time
+
+hsemulator refuses to overwrite code it didn't put there. The first time, tell it to take over:
 
 ```bash
-hsemulate promote <target>
+hsemulate test
+hsemulate promote production --force
 ```
 
-Force promotion (skip tests and drift checks):
+`--force` also skips the test gate, so make sure the test passed first. Keep a copy of the old code if you might need it.
+
+## Promote a change
+
+From then on, run both from the top folder of your project:
 
 ```bash
-hsemulate promote <target> --force
+hsemulate test
+hsemulate promote production
 ```
 
----
+`production` is the name of a target in `cicd.yaml`. A successful promotion prints:
 
-## High-Level Promotion Flow
+```json
+{
+  "new_hash": "1e98450be755af92…",
+  "ok": true,
+  "revision_id_after": "8",
+  "revision_id_before": "7",
+  "target": "production",
+  "workflow_id": "3549922549"
+}
+```
 
-When running `hsemulate promote`, the following steps occur:
+If nothing changed, it says the action is already up to date and does nothing.
 
-1. Load `.hsemulator/cicd.yaml`
-2. Resolve HubSpot authentication
-3. Validate target configuration
-4. (Optional) Enforce test gate
-5. Load local action source
-6. Compute deterministic code hash
-7. Fetch the target workflow from HubSpot
-8. Locate the target action via selector
-9. Apply drift and safety checks
-10. Update the workflow using a revision-safe PUT
+Only the file in `action.entry` is sent. Other files it imports are not, so keep the action in a single file. Packages must be ones that HubSpot provides.
 
-If **any step fails**, promotion stops immediately.
-
----
-
-## Configuration (`cicd.yaml`)
-
-Promotion is driven entirely by `.hsemulator/cicd.yaml`.
-
-Example:
+## Settings
 
 ```yaml
 version: 1
 
-hubspot:
-  token: ''
-
 targets:
   production:
-    workflow_id: '3549922549'
+    workflow_id: "3549922549"
 
     selector:
       type: secret
-      value: HS_ACTION__CONTACT_RENAME__PROD
-      require_unique: true
-
-    runtime: PYTHON39
+      value: HS_ACTION__RENAME_CONTACT
 
     safety:
       require_clean_tests: true
@@ -114,197 +94,70 @@ targets:
       max_memory_mb: 128
 
     deploy:
-      mode: full-flow-replace
       dry_run: false
 ```
 
----
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| `version` | required | Always `1`. |
+| `workflow_id` | required | The workflow to update. |
+| `selector.type` | required | Always `secret`. |
+| `selector.value` | required | A secret name used by exactly one custom code action in the workflow. |
+| `runtime` | unchanged | HubSpot runtime to switch the action to. |
+| `safety.require_clean_tests` | `true` | The latest test must have passed, with the current code. |
+| `safety.require_snapshot_match` | `true` | The latest test must have no snapshot mismatches. |
+| `safety.max_duration_ms` | none | Slowest run allowed in the latest test. |
+| `safety.max_memory_mb` | none | Most memory allowed in the latest test. |
+| `deploy.dry_run` | `false` | Check everything, but don't update HubSpot. |
+| `hubspot.token` | none | Used when `HUBSPOT_TOKEN` isn't set. This goes at the top level, not in a target. |
 
-## Authentication
+The generated file also contains `portal`, `selector.require_unique` and `deploy.mode`. They currently make no difference.
 
-Promotion requires a HubSpot Private App token.
+Add more targets, such as `staging`, to deploy the same action to several workflows.
 
-### Preferred (CI/CD)
+## The test gate
 
-```bash
-export HUBSPOT_TOKEN=pat-...
-```
+`promote` reads the result of your latest `hsemulate test` from `.hsemulator/last-test.json`. It refuses to continue if:
 
-### Fallback (local only)
+- there is no test result
+- any test failed, or a snapshot didn't match
+- the action has changed since it was tested
+- a run went over a `safety` limit
 
-```yaml
-hubspot:
-  token: 'pat-...'
-```
+Only the latest `hsemulate test` counts, and it must include the action you promote. If you use another config file, pass the same `--config` to `promote`.
 
-⚠️ **Using tokens in `cicd.yaml` is insecure** and should only be done for local testing.
+## Protection against overwriting
 
----
-
-## Target Selection
-
-Promotion targets an action using a **selector**.
-
-### Supported Selector
-
-```yaml
-selector:
-  type: secret
-  value: HS_ACTION__CONTACT_RENAME__PROD
-```
-
-The selector matches against the action’s `secretNames` field.
-
-Promotion **fails** if:
-
-- No actions match
-- More than one action matches
-- The action is not a `CUSTOM_CODE` action
-
-This guarantees deterministic targeting.
-
----
-
-## Test Gating
-
-By default, promotion is **blocked unless tests have passed**.
-
-Promotion requires:
-
-- `.hsemulator/last-test.json` to exist
-- `ok: true`
-- `snapshots_ok: true` (unless disabled)
-- The action to be unchanged since that test run (unless `require_clean_tests` is `false`)
-
-Run `hsemulate test` and `hsemulate promote` from the project root. Only the most recent test run counts, so if you use `--config`, test and promote with the same one. `test` writes `.hsemulator/` to the current folder, and paths in `config.yaml` are read relative to it.
-
-Safety rules can be configured per target:
-
-```yaml
-safety:
-  require_clean_tests: true
-  require_snapshot_match: true
-  max_duration_ms: 4000
-  max_memory_mb: 128
-```
-
-If safety checks fail, promotion is refused.
-
----
-
-## `--force` Mode
-
-`--force` disables **all safety gates**, including:
-
-- Test enforcement
-- Snapshot enforcement
-- Hash drift protection
-
-It still requires:
-
-- `workflow_id`
-- `selector`
-- HubSpot authentication
-
-`--force` exists for emergency recovery and manual overrides.
-
----
-
-## Drift Protection (Hash Markers)
-
-`hsemulator` embeds a deterministic hash marker into promoted code:
-
-```python
-# hsemulator-sha: abc123...
-```
-
-or
+Promoted code starts with a comment that identifies its version:
 
 ```js
-// hsemulator-sha: abc123...
+// hsemulator-sha: 1e98450be755af92…
 ```
 
-### Behaviour
+If the action in HubSpot doesn't have this comment, `promote` stops, because someone else may have written that code.
 
-- If the existing hash and runtime match → no-op
-- If the hash differs → normal update
-- If no marker exists:
-
-  - Block promotion (default)
-  - Allow only with `--force`
-
-This prevents accidental overwrites of code that hsemulator did not deploy.
-
-⚠️ It does **not** detect edits made in HubSpot to an action that still has its marker. The next promotion replaces them.
-
----
-
-## Dry-Run Mode
-
-Enable dry-run to preview changes without mutating HubSpot:
-
-```yaml
-deploy:
-  dry_run: true
+```{warning}
+Changes made in HubSpot's editor to an action that was already promoted are **not** detected. The next promotion that changes the action replaces them, so always edit the local file.
 ```
 
-Dry-run outputs a machine-readable summary and exits without performing a PUT.
+## `--force`
 
----
+`--force` skips the test gate, including the `safety` limits, and overwrites code hsemulator didn't write. You need it for the first promotion. After that, save it for emergencies.
 
-## Failure Modes (Intentional)
+## Dry run
 
-Promotion **fails loudly** when:
+With `dry_run: true`, `promote` reads the workflow from HubSpot, does every check and prints a summary, but changes nothing. It still needs a token.
 
-- Tests have not been run
-- Tests failed
-- Snapshots mismatch
-- Selector is ambiguous
-- Workflow revision conflicts
-- Action origin is unknown (without `--force`)
-- HubSpot API returns an error
+## When promotion fails
 
-There are **no silent retries** or auto-healing behaviours.
+| Message | What to do |
+| --- | --- |
+| `Promotion is test-gated` | Run `hsemulate test` first, in the same folder. |
+| `this version of the action has not been tested` | The code changed. Run `hsemulate test` again. |
+| `does not appear to be managed by hsemulator` | Expected the first time. See [step 5](#5-promote-for-the-first-time). |
+| `No CUSTOM_CODE action found` | No action in the workflow uses the secret in `selector.value`. |
+| `matched 2 actions` | Several actions use that secret. Choose a name only one of them uses. |
+| `HubSpot GET flow failed` | Check the token, its scope and `workflow_id`. |
+| `HubSpot PUT flow failed` | HubSpot rejected the update. If someone edited the workflow at the same moment, promote again. |
 
----
-
-## CI/CD Usage (GitHub Actions)
-
-Generated workflows are intentionally minimal:
-
-```yaml
-- name: Run tests
-  run: ./hsemulator test
-
-- name: Promote
-  if: success()
-  run: ./hsemulator promote production
-  env:
-    HUBSPOT_TOKEN: ${{ secrets.HUBSPOT_TOKEN }}
-```
-
-All behaviour is driven by `cicd.yaml`, not CLI flags.
-
----
-
-## Best Practices
-
-- Treat Git as the source of truth
-- Never commit real tokens
-- Use secrets for selectors
-- Avoid `--force` in CI
-- Promote only from clean `main` branches
-- Keep promotion deterministic and boring
-
----
-
-## Summary
-
-- Promotion updates **existing** HubSpot custom code actions
-- It is deterministic, explicit, and test-gated
-- Safety checks prevent accidental overwrites
-- Hash markers provide drift protection
-- `--force` exists, but is intentionally dangerous
-- No workflow orchestration or magic is performed
-
-This feature is designed to feel more like **`terraform apply`** than a deployment script — explicit, safe, and developer-owned.
+Nothing is retried automatically.

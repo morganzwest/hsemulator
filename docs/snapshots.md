@@ -1,214 +1,49 @@
 # Snapshots
 
-Snapshots capture the structured output of an action and compare future runs against a stored baseline to detect regressions.
+A snapshot is a saved copy of an action's output. Later runs are compared with it, and fail if anything changed.
 
-They are optional but strongly recommended for non-trivial logic.
+## Turn snapshots on
 
----
-
-## What a Snapshot Is
-
-A snapshot is the JSON result of an action run.
-
-It includes:
-
-- `ok` status and `language`
-- What the action returned or passed to `callback`, including `outputFields`
-- `error`, if the action failed
-
-Timings and memory are not included, so they never cause a mismatch.
-
----
-
-## Enabling Snapshots
-
-Snapshots can be enabled in three ways:
-
-### Via `config.yaml`
+Projects created with `hsemulate init` already use them. Otherwise, add this to `config.yaml`:
 
 ```yaml
 snapshots:
   enabled: true
 ```
 
----
+You can also use `hsemulate run --snapshot` for one run. `hsemulate test` always uses snapshots.
 
-### Via CLI
+## How they work
 
-```bash
-hsemulate run --snapshot
-```
+The first run that passes all other checks saves its output in `snapshots/`. Failed runs are never saved.
 
-This forces `snapshots.enabled = true` for the run.
-
----
-
-### Automatically in CI Mode
-
-```bash
-hsemulate test
-```
-
-CI mode always enables snapshots.
-
----
-
-## Snapshot Storage Location
-
-Snapshots are stored in the `snapshots/` directory at the project root.
-
-Example:
+After that, any difference fails the run and is listed:
 
 ```text
-snapshots/
-└── <action>.<fixture>.snapshot.json
-```
-
-The directory is created automatically if it does not exist.
-
----
-
-## Snapshot Key Generation
-
-Each snapshot is uniquely keyed by:
-
-- The action's file name
-- The fixture's file name
-
-For example, `actions/score.js` with `fixtures/lead.json` is stored as `score.lead.snapshot.json`.
-
-Folders are not part of the key, so give fixtures unique file names: `a/event.json` and `b/event.json` would share a snapshot.
-
----
-
-## Baseline Creation
-
-On the **first run** with snapshots enabled:
-
-- If no snapshot exists and the action, assertions and budgets all passed:
-
-  - The current output is written as the baseline
-  - The snapshot check passes
-
-- No comparison is performed
-
-This allows snapshots to be adopted incrementally.
-
----
-
-## Snapshot Comparison
-
-On subsequent runs:
-
-- The current output is compared against the stored snapshot
-- Any difference causes a failure
-
-Example failure:
-
-```
 Snapshot mismatch (snapshots/score.lead.snapshot.json):
   callback.outputFields.score: expected 80, got 75
 ```
 
----
+The whole [result](assertions.md#what-you-can-check) is compared, including values you didn't change on purpose, such as timestamps. The order of a list matters, but the order of keys in an object doesn't. Time, memory and logs are not part of a snapshot.
 
-## Snapshot Comparison Rules
+With `repeat`, all runs are compared with the same snapshot, so output that varies fails.
 
-- Comparison is structural (parsed JSON)
-- The order of object keys is ignored, but the order of arrays matters
-- Missing or additional fields cause failure
-- All differences are treated as regressions
+## Accept a change
 
-There is no fuzzy or tolerance-based comparison.
+If the new output is correct, delete that snapshot file and run again to save a new one. There is no update command.
 
----
+## File names
 
-## Ignore Rules (Current Status)
+Snapshots are named after the action and fixture files. `actions/score.js` with `fixtures/lead.json` becomes `snapshots/score.lead.snapshot.json`.
 
-`config.yaml` supports an `ignore` field:
+Folders are not part of the name, so `a/event.json` and `b/event.json` would share a snapshot. Give fixtures different file names.
 
-```yaml
-snapshots:
-  enabled: true
-  ignore:
-    - output.timestamp
-    - meta.runId
-```
+## Commit your snapshots
 
-However, **ignore rules are not yet applied during comparison**.
+Keep `snapshots/` in version control. If it's missing in CI, `hsemulate test` saves new snapshots and passes without comparing anything.
 
-They are reserved for future implementation and currently have no effect.
+## Output that always changes
 
-You should treat all snapshot comparisons as strict.
+Snapshots don't suit output that contains timestamps or random IDs. Turn them off for `run` and use [assertions](assertions.md) instead.
 
----
-
-## Interaction With Repeats
-
-When `repeat > 1`:
-
-- The snapshot baseline is created from the **first run**
-- Subsequent runs are compared against that baseline
-- Any variation between repeats causes failure
-
-This makes snapshots a powerful flaky-behaviour detector.
-
----
-
-## Interaction With Assertions and Budgets
-
-Snapshot comparison occurs:
-
-1. After action execution
-2. After assertions
-3. After budgets
-4. Before output emission
-
-A snapshot mismatch is treated the same as an assertion or budget failure.
-
----
-
-## Commit Your Snapshots
-
-Keep `snapshots/` in version control. If it is missing in CI, `hsemulate test` creates new baselines and passes without comparing anything.
-
----
-
-## Updating Snapshots
-
-There is no automatic snapshot update mode.
-
-To update snapshots intentionally:
-
-1. Delete the relevant snapshot file(s)
-2. Re-run with snapshots enabled
-3. New baselines will be created
-
-This makes snapshot updates explicit and deliberate.
-
----
-
-## When to Use Snapshots
-
-Use snapshots when:
-
-- Output is complex or nested
-- Multiple fields change together
-- You want regression protection without many assertions
-
-Avoid snapshots when:
-
-- Output contains unavoidable non-determinism, such as timestamps or generated IDs
-- You only care about a small number of invariants
-
-In those cases, prefer assertions.
-
----
-
-## Summary
-
-- Snapshots are strict and deterministic
-- Baselines are created automatically
-- Comparisons are structural and exact
-- Ignore rules are planned but not yet enforced
-- Snapshot mismatches are fatal
+`snapshots.ignore` is accepted in `config.yaml`, but it has **no effect yet**: every value is compared. Because `hsemulate test` always uses snapshots, an action whose output always changes will fail there after its first run.

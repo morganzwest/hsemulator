@@ -1,251 +1,82 @@
 # Assertions
 
-Assertions validate that an action’s output matches expected conditions.
+Assertions check specific values in an action's output. If one doesn't match, the run fails.
 
-They are evaluated **after execution** and **before snapshots**, and any failure causes the run to fail.
+## Add assertions
 
----
-
-## What Assertions Apply To
-
-Assertions are evaluated against the **parsed JSON output** produced by the runtime shim.
-
-This is the same structured output used for snapshots and file output.
-
----
-
-## Assertion Sources and Precedence
-
-Assertions can come from one of three places, resolved in this order:
-
-1. **CLI override**
-
-   ```bash
-   hsemulate run --assert assertions.json
-   ```
-
-2. **`assertions_file` in `config.yaml`**
-
-   ```yaml
-   assertions_file: assertions.json
-   ```
-
-3. **Inline assertions in `config.yaml`**
-
-   ```yaml
-   assertions:
-     callback.outputFields.success:
-       eq: true
-   ```
-
-If no assertions are provided, no assertion checks are performed.
-
----
-
-## Basic Example
-
-`assertions.json`:
+`hsemulate init` creates an `assertions.json` that matches the example action:
 
 ```json
 {
-  "callback.outputFields.success": { "eq": true }
-}
-```
-
-This asserts that:
-
-- `callback.outputFields.success` exists
-- Its value is exactly `true`
-
----
-
-## Assertion Structure
-
-Assertions are defined as a JSON object:
-
-```json
-{
-  "<json-path>": { "<operator>": <value> }
-}
-```
-
-- The key is a **dot-separated JSON path**
-- The value defines one assertion operator
-
----
-
-## Supported Operators
-
-### Equality
-
-```json
-{
+  "callback.outputFields.success": { "eq": true },
   "language": { "eq": "node" }
 }
 ```
 
-Fails if the value is not exactly equal.
+Change it to suit your action, then uncomment this line in `config.yaml`:
 
----
-
-### Regex Match
-
-```json
-{
-  "language": { "regex": "node|python" }
-}
+```yaml
+assertions_file: assertions.json
 ```
 
-Fails if the value does not match the regex.
+For a few checks, you can write them in `config.yaml` instead. Use one or the other, not both:
 
----
-
-### Greater Than / Less Than
-
-```json
-{
-  "callback.outputFields.score": { "gt": 50 },
-  "callback.outputFields.retries": { "lt": 3 }
-}
+```yaml
+assertions:
+  callback.outputFields.success:
+    eq: true
 ```
 
-Both are exclusive, and fail if the value is not a number.
+To try a different file for one run, use `hsemulate run --assert other.json`. It replaces both of the above.
 
----
+## What you can check
 
-### Exists
+The left side of an assertion is a path into the result, which has these parts:
 
-```json
-{
-  "callback.outputFields.contactId": { "exists": true }
-}
-```
-
-Fails if the value is missing or `null`. Use `"exists": false` to check the opposite.
-
----
-
-## JavaScript and Python Paths
-
-The two languages report results in different places:
-
-| Action returns through | Path to an output field |
+| Path | Contains |
 | --- | --- |
-| JavaScript `callback({ outputFields })` | `callback.outputFields.<name>` |
-| JavaScript `return { outputFields }` | `outputFields.<name>` |
-| Python `return {"outputFields": ...}` | `outputFields.<name>` |
+| `outputFields` | Output fields the action **returned** |
+| `callback` | What a JavaScript action passed to `callback()` |
+| `result` | Everything a Python action returned |
+| `language` | `node` or `python` |
+| `ok` | `true` if the action ran without an error |
+| `error` | `null`, or the error's `type`, `message` and `stack` |
 
----
+So the path to an output field depends on how your action gives its result:
 
-## JSON Path Resolution
+| Action | Path |
+| --- | --- |
+| JavaScript or Python `return` | `outputFields.score` |
+| JavaScript `callback()` | `callback.outputFields.score` |
 
-Paths are resolved using simple dot notation:
+For items in a list, use `outputFields.items[0].id` or `outputFields.items.0.id`.
+
+## Operators
+
+| Operator | Passes when the value | Example |
+| --- | --- | --- |
+| `eq` | is exactly equal | `{ "eq": "hot" }` |
+| `gt` | is a number greater than this | `{ "gt": 50 }` |
+| `lt` | is a number less than this | `{ "lt": 3 }` |
+| `regex` | is text that matches this pattern | `{ "regex": "@example\\.com$" }` |
+| `exists` | is present and not `null` (or, with `false`, is missing or `null`) | `{ "exists": true }` |
+
+- Use **one operator per path**. If you write two, only one of them is checked, and there is no warning.
+- `eq` treats `5` and `5.0` as different. This can catch you out in Python, where division gives `5.0`.
+- `regex` matches any part of the text. Add `^` and `$` to match all of it. It uses [Rust's syntax](https://docs.rs/regex/latest/regex/#syntax), which has no look-ahead.
+- Except with `"exists": false`, a missing path fails.
+
+## When an assertion fails
 
 ```text
-callback.outputFields.success
+failures:
+- Assertion failed: Assertion failed at 'callback.outputFields.success': expected true, got false
 ```
 
-This resolves to:
+Assertions are checked in alphabetical order of path. Only the first failure in each run is reported, so fix it and run again to see the next.
 
-```json
-{
-  "callback": {
-    "outputFields": {
-      "success": true
-    }
-  }
-}
-```
+An action that throws an error always fails the run, whatever your assertions say.
 
-Rules:
+## Assertions or snapshots?
 
-- Paths must exist
-- Missing paths cause an assertion failure
-- Arrays are indexed as `items.0.id` or `items[0].id`
-
----
-
-## Multiple Assertions
-
-Each run checks assertions in alphabetical order of path.
-
-```json
-{
-  "callback.outputFields.success": { "eq": true },
-  "language": { "regex": "node|python" }
-}
-```
-
-- All assertions must pass
-- The first failure is reported, and the rest of that run's assertions are skipped
-
----
-
-## Failure Behaviour
-
-When an assertion fails:
-
-- The failure is recorded with context:
-
-  - Fixture path
-  - Assertion error
-
-- The run is marked as failed
-- In CI mode, execution stops immediately
-
-Example failure message:
-
-```
-[fixtures/event.json] Assertion failed: Assertion failed at 'callback.outputFields.success': expected true, got false
-```
-
----
-
-## Assertions vs Snapshots
-
-Assertions and snapshots serve different purposes:
-
-- **Assertions**: explicit, intentional correctness checks
-- **Snapshots**: regression detection for broader output changes
-
-Best practice:
-
-- Use assertions for invariants
-- Use snapshots for complex or evolving output
-
----
-
-## When Assertions Run
-
-Assertions are evaluated:
-
-1. After the action completes
-2. After `ok` is checked
-3. Before budgets and snapshots are enforced
-
-If the action returns `ok=false`, assertions are still evaluated.
-
----
-
-## Default Scaffolded Assertions
-
-When running `hsemulate init`, an `assertions.json` matching the example action is created. For JavaScript:
-
-```json
-{
-  "callback.outputFields.success": { "eq": true },
-  "language": { "eq": "node" }
-}
-```
-
-It is **not applied by default**. Adapt it to your own action, then uncomment `assertions_file` in `config.yaml`.
-
----
-
-## Summary
-
-- Assertions are strict and fatal
-- CLI assertions override all others
-- Missing paths fail
-- All assertions must pass
-- Assertions are evaluated per fixture and per repeat
+Use assertions for rules that must always hold, such as "score is below 101". Use [snapshots](snapshots.md) to notice any change at all. They work well together.

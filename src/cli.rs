@@ -3,15 +3,12 @@
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
-/// Local HubSpot Custom Code runner (JavaScript / Python).
+/// Run and test HubSpot custom code actions on your own machine.
 ///
-/// `config.yaml` is the source of truth.
-/// CLI flags override configuration values explicitly.
+/// Start with `hsemulate init js` or `hsemulate init python`, then
+/// `hsemulate run`. Settings live in config.yaml.
 ///
-/// Designed for:
-/// - Local development
-/// - Deterministic testing
-/// - CI/CD promotion workflows
+/// Guides: https://hsemulator.readthedocs.io
 #[derive(Parser, Debug)]
 #[command(
     name = "hsemulate",
@@ -27,189 +24,153 @@ pub struct Cli {
 
 /// All supported CLI commands.
 ///
-/// Ordered by typical usage flow.
+/// Ordered by typical usage flow. `verbatim_doc_comment` keeps the line breaks
+/// in lists and examples, which clap otherwise joins into one paragraph.
 #[derive(Subcommand, Debug)]
 pub enum Command {
-    /// Initialise a new hsemulate project.
+    /// Create a new project in the current folder
     ///
-    /// Creates:
-    /// - config.yaml
-    /// - fixtures/event.json
-    /// - Optional starter action file
+    /// Creates these files, skipping any that already exist:
+    ///   config.yaml
+    ///   fixtures/event.json
+    ///   assertions.json
+    ///   actions/action.js or actions/action.py, if you choose a language
     ///
     /// Example:
     ///   hsemulate init js
+    #[command(verbatim_doc_comment)]
     Init {
-        /// Action runtime language
-        ///
-        /// Allowed values: js | python
+        /// Language of the example action
         #[arg(value_parser = ["js", "python"])]
         language: Option<String>,
     },
 
-    /// Validate configuration and exit.
+    /// Check config.yaml without running the action
     ///
-    /// This performs **static validation only**:
-    /// - Schema correctness
-    /// - Required fields
-    /// - File existence
-    /// - Internal consistency
+    /// Checks required options, file types, that the action and fixtures exist,
+    /// and that fixtures are valid JSON.
     ///
-    /// No code is executed.
-    ///
-    /// Intended to be run:
-    /// - Before `run`
-    /// - Before `test`
-    /// - Automatically by UIs or CI pipelines
-    ///
-    /// Example:
+    /// Examples:
     ///   hsemulate validate
-    ///   hsemulate validate --config ./config.yaml
+    ///   hsemulate validate --config path/to/config.yaml
+    #[command(verbatim_doc_comment)]
     Validate {
-        /// Path to config file
-        ///
-        /// Defaults to ./config.yaml
+        /// Path to the config file
         #[arg(short, long, default_value = "config.yaml")]
         config: PathBuf,
     },
 
-    /// Run a HubSpot custom code action locally.
+    /// Run the action once for each fixture
     ///
-    /// By default this uses:
-    /// - config.yaml
-    /// - action, fixtures, assertions defined within it
+    /// Flags replace the matching setting in config.yaml for this run.
+    /// Paths are relative to the current folder.
     ///
-    /// CLI flags override config values explicitly.
-    ///
-    /// Example:
+    /// Examples:
     ///   hsemulate run
     ///   hsemulate run --watch
     ///   hsemulate run --repeat 25
+    #[command(verbatim_doc_comment)]
     Run {
-        /// Path to config file
-        ///
-        /// Defaults to ./config.yaml
+        /// Path to the config file
         #[arg(short, long, default_value = "config.yaml")]
         config: PathBuf,
 
-        /// Override action entry file
-        ///
-        /// Example:
-        ///   --action actions/action.js
+        /// Action file to run instead of action.entry
         #[arg(long)]
         action: Option<PathBuf>,
 
-        /// Override fixture file (repeatable)
-        ///
-        /// Example:
-        ///   --fixture fixtures/create.json
-        ///   --fixture fixtures/update.json
+        /// Event file to use instead of fixtures (repeat for several)
         #[arg(long)]
         fixture: Vec<PathBuf>,
 
-        /// Override assertions file (JSON)
-        ///
-        /// When provided, assertions in config.yaml are ignored.
+        /// JSON assertions file to use instead of those in config.yaml
         #[arg(long)]
         assert: Option<PathBuf>,
 
-        /// Enable snapshot testing
-        ///
-        /// Forces snapshots.enabled = true
+        /// Turn snapshots on
         #[arg(long)]
         snapshot: bool,
 
-        /// Enable watch mode
-        ///
-        /// Re-runs when source files change.
+        /// Run again whenever the config, action, fixtures or assertions change
         #[arg(long)]
         watch: bool,
 
-        /// Repeat execution N times (flaky detection)
+        /// Run each fixture this many times, to find flaky actions
         #[arg(long)]
         repeat: Option<u32>,
 
-        /// Override execution time budget (milliseconds)
+        /// Fail runs that take longer than this (milliseconds)
         #[arg(long)]
         budget_time: Option<u64>,
 
-        /// Override memory budget (MB, peak RSS)
+        /// Fail runs that use more memory than this (MB)
         #[arg(long)]
         budget_mem: Option<u64>,
     },
 
-    /// CI-first execution mode.
+    /// Test every project and print one line of JSON, for CI
     ///
-    /// This is equivalent to:
-    /// - mode = ci
-    /// - snapshots enabled
-    /// - watch disabled
-    /// - strict failure handling
+    /// Tests each config.yaml in this folder and those below it, or only the one
+    /// given with --config. Snapshots are always on, and each config stops at its
+    /// first failing run.
     ///
-    /// Intended for:
-    /// - CI pipelines
-    /// - Pre-promotion gates
+    /// Saves the result to .hsemulator/last-test.json, which `promote` checks.
     ///
-    /// Example:
+    /// Examples:
     ///   hsemulate test
+    ///   hsemulate test --config path/to/config.yaml
+    #[command(verbatim_doc_comment)]
     Test {
-        /// Path to config file
+        /// Test only this config file
         ///
-        /// Defaults to ./config.yaml
-        #[arg(short, long, default_value = "config.yaml")]
+        /// Leave it out to test every config.yaml found.
+        #[arg(short, long, default_value = "config.yaml", hide_default_value = true)]
         config: PathBuf,
     },
 
-    /// Start the HTTP runtime server.
+    /// Start an HTTP server that runs actions
     ///
-    /// Exposes endpoints for:
-    /// - Validation
-    /// - Execution
+    /// Endpoints: /health, /execute, /validate and /promote. All except /health
+    /// need the key set in the HSEMULATE_API_KEY environment variable.
     ///
-    /// Intended for:
-    /// - Remote execution
-    /// - Control-plane orchestration
-    /// - Managed runners
+    /// Anyone with the key can run code on this machine, so don't expose the
+    /// server to the public internet.
     ///
     /// Example:
-    ///   hsemulate runtime --listen 0.0.0.0:8080
+    ///   hsemulate runtime --listen 127.0.0.1:9000
+    #[command(verbatim_doc_comment)]
     Runtime {
-        /// Address to listen on
+        /// IP address and port to listen on
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: String,
     },
 
-    /// CI/CD related commands.
-    ///
-    /// Used to scaffold and manage promotion workflows.
+    /// Set up deployment to HubSpot
     Cicd {
         #[command(subcommand)]
         command: CicdCommand,
     },
 
-    /// Promote tested code into an existing HubSpot workflow action.
+    /// Update an existing action in a HubSpot workflow with your tested code
     ///
-    /// Promotion is gated by test results unless `--force` is used.
+    /// Needs .hsemulator/cicd.yaml (see `hsemulate cicd init`), a HubSpot token in
+    /// the HUBSPOT_TOKEN environment variable, and a passing `hsemulate test`.
     ///
-    /// Assumes:
-    /// - Workflow and action already exist
-    /// - CI/CD configuration is present
+    /// The first promotion of an action needs --force, because hsemulate won't
+    /// overwrite code it didn't write.
     ///
     /// Example:
     ///   hsemulate promote production
+    #[command(verbatim_doc_comment)]
     Promote {
-        /// Promotion target name from .hsemulator/cicd.yaml
-        ///
-        /// Example: "production"
+        /// Name of a target in .hsemulator/cicd.yaml, such as "production"
         target: String,
 
-        /// Force promotion (skip test gates)
+        /// Skip the test gate and overwrite code hsemulate didn't write
         #[arg(long)]
         force: bool,
 
-        /// Path to action config file
-        ///
-        /// Defaults to ./config.yaml
+        /// Path to the config file of the action to promote
         #[arg(short, long, default_value = "config.yaml")]
         config: PathBuf,
     },
@@ -218,34 +179,27 @@ pub enum Command {
 /// CI/CD subcommands.
 #[derive(Subcommand, Debug)]
 pub enum CicdCommand {
-    /// Initialise CI/CD configuration.
+    /// Create the deployment settings, and optionally a GitHub workflow
     ///
-    /// Creates:
-    /// - .hsemulator/cicd.yaml
-    ///
-    /// Optional:
-    /// - GitHub Actions workflow
+    /// Creates .hsemulator/cicd.yaml. With `action`, it also creates
+    /// .github/workflows/hsemulator.yml.
     ///
     /// Examples:
     ///   hsemulate cicd init js
     ///   hsemulate cicd init js action --branch main
+    #[command(verbatim_doc_comment)]
     Init {
-        /// Runtime language for the action
-        ///
-        /// Required: js | python
+        /// Language of the action
         #[arg(value_parser = ["js", "python"])]
         runtime: String,
 
-        /// Optional CI/CD init type
-        ///
-        /// Supported:
-        /// - action (GitHub Actions)
+        /// Also create a GitHub Actions workflow
         #[arg(value_enum)]
         kind: Option<CicdInitKind>,
 
-        /// Git branch to trigger CI/CD on
+        /// Branch that triggers the workflow [default: main]
         ///
-        /// Only valid when kind = action
+        /// Only allowed together with `action`.
         #[arg(long)]
         branch: Option<String>,
     },
@@ -254,6 +208,6 @@ pub enum CicdCommand {
 /// Supported CI/CD init types.
 #[derive(ValueEnum, Debug, Clone)]
 pub enum CicdInitKind {
-    /// Initialise GitHub Actions workflow
+    /// GitHub Actions workflow
     Action,
 }

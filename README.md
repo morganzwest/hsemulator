@@ -14,7 +14,7 @@ Paste the same JavaScript or Python you use in a HubSpot workflow, feed it a sam
 
 ## Quick start
 
-You need Node.js for JavaScript actions or Python 3 for Python actions.
+You need Node.js for JavaScript actions or Python 3 for Python actions. On Windows:
 
 ```powershell
 winget install MorganZWest.HSEmulate
@@ -30,8 +30,8 @@ hsemulate run --watch # re-run whenever you save
 
 To use your own action:
 
-1. Replace `actions/action.js` with your code and `fixtures/event.json` with a real event.
-2. Install any packages it imports, such as `npm install @hubspot/api-client`.
+1. Replace `actions/action.js` (or `action.py`) with your code and `fixtures/event.json` with a real event.
+2. Install any packages it imports, such as `npm install @hubspot/api-client` or `pip install hubspot-api-client`.
 3. Delete the `snapshots/` folder, which holds the example's output, and run again.
 
 The first passing run saves the output as a snapshot, and later runs fail if it changes. If a change is intentional, delete the snapshot and run again.
@@ -42,7 +42,9 @@ The first passing run saves the output as a snapshot, and later runs fail if it 
 | --- | --- |
 | Windows (Scoop) | `scoop bucket add hsemulate https://github.com/morganzwest/scoop-hsemulate`<br>`scoop install hsemulate` |
 | Windows (installer) or Linux x64 | Download from [Releases](https://github.com/morganzwest/hsemulator/releases/latest) |
-| macOS, or from source | `cargo install --git https://github.com/morganzwest/hsemulator` |
+| macOS, or from source | `cargo install --locked --git https://github.com/morganzwest/hsemulator` (needs Rust 1.85+) |
+
+New versions can take longer to reach winget, because Microsoft reviews each one. If `hsemulate --version` is older than the latest release, use Scoop or the installer.
 
 The command is `hsemulate`. The project is called hsemulator.
 
@@ -51,7 +53,7 @@ The command is `hsemulate`. The project is called hsemulator.
 - **Runs your code unchanged**, in JavaScript or Python, with any event you give it
 - **Assertions** check specific output values
 - **Snapshots** fail the run when output changes unexpectedly
-- **Budgets** set limits on time and memory
+- **Budgets** fail runs that are too slow or use too much memory
 - **Repeat runs** expose flaky actions: `hsemulate run --repeat 25`
 - **CI mode** prints one JSON result: `hsemulate test`
 - **Promotion** updates an existing workflow action, but only after tests pass: `hsemulate promote production`
@@ -64,14 +66,16 @@ It does not mock the HubSpot API or reproduce HubSpot's infrastructure. If your 
 
 ## Example
 
-An assertion file is a map of output paths to checks:
+Assertions map a path in the output to a check:
 
 ```json
 {
-  "callback.outputFields.email": { "regex": "@example\\.com$" },
-  "callback.outputFields.score": { "gt": 50 }
+  "outputFields.email": { "regex": "@example\\.com$" },
+  "outputFields.score": { "gt": 50 }
 }
 ```
+
+These paths are for actions that `return` their result. If yours uses `callback()`, start them with `callback.`, as in `callback.outputFields.email`.
 
 See [`examples/`](examples) for complete JavaScript and Python projects.
 
@@ -80,9 +84,9 @@ See [`examples/`](examples) for complete JavaScript and Python projects.
 Full guides are at **[hsemulator.readthedocs.io](https://hsemulator.readthedocs.io/)**:
 
 - [Getting started](https://hsemulator.readthedocs.io/en/latest/getting-started.html)
-- [Configuration](https://hsemulator.readthedocs.io/en/latest/configuration.html)
-- [Assertions](https://hsemulator.readthedocs.io/en/latest/assertions.html) and [snapshots](https://hsemulator.readthedocs.io/en/latest/snapshots.html)
-- [Deploying from GitHub Actions](https://hsemulator.readthedocs.io/en/latest/github-actions.html)
+- [Configuration](https://hsemulator.readthedocs.io/en/latest/configuration.html) and [running actions](https://hsemulator.readthedocs.io/en/latest/running-actions.html)
+- [Assertions](https://hsemulator.readthedocs.io/en/latest/assertions.html), [snapshots](https://hsemulator.readthedocs.io/en/latest/snapshots.html) and [budgets](https://hsemulator.readthedocs.io/en/latest/budgets.html)
+- [Promotion](https://hsemulator.readthedocs.io/en/latest/cicd-promotion.html) and [deploying from GitHub Actions](https://hsemulator.readthedocs.io/en/latest/github-actions.html)
 - [HTTP runtime](https://hsemulator.readthedocs.io/en/latest/runtime.html)
 
 ## Contributing

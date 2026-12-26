@@ -4,7 +4,7 @@ Bug reports, ideas and pull requests are welcome. For anything large, please ope
 
 ## Setup
 
-You need stable [Rust](https://rustup.rs), plus Node.js and Python 3 on your `PATH`: the tests run real actions.
+You need [Rust](https://rustup.rs) 1.85 or later, plus Node.js and Python 3 on your `PATH`: the tests run real actions.
 
 ```bash
 git clone https://github.com/morganzwest/hsemulator
@@ -21,7 +21,7 @@ cargo run --manifest-path ../../Cargo.toml -- run
 
 ## Before opening a pull request
 
-CI runs these on every pull request:
+CI runs these on every pull request, with the tests on Windows, macOS and Linux, and also builds the Docker image:
 
 ```bash
 cargo fmt -- --check
@@ -30,7 +30,13 @@ cargo test
 ```
 
 - Add a test for bug fixes and new behaviour. Unit tests sit beside the code, and end-to-end tests are in `tests/cli.rs`.
-- Update `docs/` when a command, option or output changes.
+- Update `docs/` and the help text in `src/cli.rs` when a command, option or output changes. To preview the docs, run this and open `docs/_build/index.html`:
+
+  ```bash
+  pip install -r docs/requirements.txt
+  sphinx-build docs docs/_build
+  ```
+
 - Add a line under **Unreleased** in `CHANGELOG.md`.
 
 ## Where things are
@@ -38,6 +44,7 @@ cargo test
 | Path | Purpose |
 | --- | --- |
 | `src/cli.rs` | Commands and flags |
+| `src/config.rs` | The options in `config.yaml` |
 | `src/runner.rs` | `init`, `run`, `test` and terminal output |
 | `src/shim.rs` | The Node and Python wrappers that call an action |
 | `src/checks.rs`, `src/snapshot.rs` | Assertions, budgets and snapshots |

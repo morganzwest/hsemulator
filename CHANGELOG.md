@@ -4,6 +4,10 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 
 ## Unreleased
 
+### Changed
+
+- `--help` is clearer, and shows lists and examples on separate lines.
+
 ## 0.4.2 - 2026-12-26
 
 ### Fixed

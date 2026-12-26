@@ -1,196 +1,42 @@
-# Budgets & Limits
+# Budgets
 
-Budgets enforce execution limits on actions and cause runs to fail when those limits are exceeded.
+Budgets fail a run that takes too long or uses too much memory. They help you notice when an action gets slower or heavier.
 
-They are designed to catch performance regressions early, **not** to precisely emulate HubSpot’s runtime limits.
-
----
-
-## Supported Budgets
-
-hsemulator currently supports two budget types:
-
-- **Time budget** (`duration_ms`)
-- **Memory budget** (`memory_mb`)
-
-Both budgets are optional and may be enabled independently.
-
----
-
-## Configuring Budgets
-
-Budgets can be defined in `config.yaml`:
+Set either or both in `config.yaml`:
 
 ```yaml
 budgets:
-  duration_ms: 500
+  duration_ms: 5000
   memory_mb: 128
 ```
 
-Or overridden via CLI:
+Or for one run, which replaces the values in `config.yaml`:
 
 ```bash
-hsemulate run --budget-time 500 --budget-mem 128
+hsemulate run --budget-time 5000 --budget-mem 128
 ```
 
-CLI values override any budgets defined in `config.yaml`.
+They apply to every run separately, including repeats. A run exactly on the limit passes.
 
----
+## When a run goes over
 
-## Time Budget (`duration_ms`)
-
-### What It Measures
-
-The time budget measures:
-
-- Wall-clock execution time of the action process
-- From process spawn to completion
-- Per run, per fixture
-
-It includes:
-
-- Runtime startup
-- Shim execution
-- User code execution
-
----
-
-### Important Caveats
-
-Time budgets:
-
-- **Are not a precise match for HubSpot execution limits**
-- **Vary significantly by local machine performance**
-- **Have not been extensively benchmarked against HubSpot**
-
-Factors that affect timing:
-
-- CPU speed and load
-- Disk performance
-- Node/Python runtime version
-- OS scheduling
-
-As a result, time budgets should be treated as **relative guards**, not absolute guarantees.
-
----
-
-### Recommended Usage
-
-Use time budgets to:
-
-- Detect accidental slowdowns
-- Prevent runaway loops
-- Enforce “reasonable” execution bounds
-
-Do **not** use them to:
-
-- Assert compliance with HubSpot’s exact limits
-- Compare performance across machines
-
----
-
-## Memory Budget (`memory_mb`)
-
-### What It Measures
-
-The memory budget measures:
-
-- Peak resident set size (RSS)
-- In kilobytes, converted from `memory_mb`
-- Per run, per fixture
-
----
-
-### Experimental Status
-
-⚠️ **Memory budgets are experimental.**
-
-Important limitations:
-
-- Measurement relies on OS-level process inspection
-- Accuracy varies by platform
-- Short-lived spikes may be missed
-- Behaviour may differ between local and CI environments
-
-Memory budgets should be considered **best-effort signals**, not strict enforcement.
-
----
-
-### Recommended Usage
-
-Use memory budgets to:
-
-- Catch obvious leaks or runaway allocations
-- Flag unexpectedly large memory usage
-
-Do **not** rely on them for:
-
-- Precise memory profiling
-- Hard enforcement against HubSpot limits
-
----
-
-## Enforcement Behaviour
-
-Budgets are enforced **after execution**, in this order:
-
-1. Time budget
-2. Memory budget
-
-If a budget is exceeded:
-
-- The run is marked as failed
-- A failure message is recorded
-- In CI mode, execution stops immediately
-
-Example failure:
-
-```
-[fixtures/event.json] Budget failed: Duration budget exceeded: 742ms (budget 500ms)
+```text
+failures:
+- Budget failed: Duration budget exceeded: 742ms (budget 500ms)
 ```
 
----
+If a run is over both limits, only the time limit is reported. Fix that first, then run again to check memory.
 
-## Interaction With Repeats
+A budget is **not a timeout**. It is checked after the action finishes, so it won't stop an action that never ends.
 
-When `repeat > 1`:
+## What is measured
 
-- Budgets are enforced on **every run**
-- A single budget violation fails the entire run
-- Useful for detecting intermittent performance spikes
+**Time** runs from starting Node or Python until the process ends, so it includes about 0.1 to 0.3 seconds of start-up.
 
----
+**Memory** is the most the process used at once, including Node or Python itself. An empty Node action already uses about 55 MB. It is measured every 20 milliseconds, so a very short spike can be missed.
 
-## Budgets vs Assertions and Snapshots
+## Choosing limits
 
-Budgets are evaluated:
+HubSpot allows an action [20 seconds and 128 MB of memory](https://developers.hubspot.com/docs/api-reference/latest/automation/workflow-actions/custom-code-actions). Your machine isn't HubSpot's, so a run that passes here can still be too slow there. Leave plenty of room, and allow extra time in CI, where machines are often slower.
 
-1. After assertions
-2. Before snapshots are compared
-
-A budget failure is treated the same as:
-
-- Assertion failure
-- Snapshot mismatch
-
-All are fatal.
-
----
-
-## Best Practices
-
-- Start with generous limits
-- Tighten budgets gradually
-- Prefer assertions for correctness
-- Prefer snapshots for regression detection
-- Treat budgets as **early warning systems**, not exact replicas of HubSpot
-
----
-
-## Summary
-
-- Budgets are optional but powerful
-- Time budgets are approximate and machine-dependent
-- Memory budgets are experimental
-- CLI overrides always win
-- Any budget violation fails the run
+You can also set limits that apply only when deploying. See [safety settings](cicd-promotion.md#settings).

@@ -1,77 +1,57 @@
-# HubSpot Emulator
+# hsemulator
 
-**hsemulator** is a local test runner for **HubSpot Workflow Custom Code Actions**.
+Run and test HubSpot custom code actions on your own machine.
 
-It allows you to run the _exact JavaScript or Python code_ you paste into HubSpot locally, using fixture events, with support for assertions, snapshots, execution budgets, and flaky-run detection.
+Paste in the same JavaScript or Python you use in a HubSpot workflow, give it a sample event, and see the result in your terminal. From there you can add checks that catch mistakes, and deploy to HubSpot once they pass.
 
-The goal is to make developing HubSpot custom code feel closer to Lambda-style local development—without relying on the HubSpot UI for iteration.
+New here? Start with [Getting started](getting-started.md).
 
----
+## What it does
 
-## When to Use It
+- Runs JavaScript and Python actions unchanged, with any event you give it
+- Checks the output with [assertions](assertions.md) and [snapshots](snapshots.md)
+- Fails runs that take too long or use too much memory, with [budgets](budgets.md)
+- Repeats runs to expose [flaky actions](running-actions.md#repeat-runs)
+- [Updates the action in HubSpot](cicd-promotion.md) after tests pass, from your machine or [GitHub Actions](github-actions.md)
+- Runs actions [over HTTP](runtime.md)
 
-Use hsemulator when you want to:
+## What it doesn't do
 
-- Develop and debug HubSpot custom code locally
-- Validate logic using real workflow event payloads
-- Detect regressions with assertions and snapshots
-- Enforce performance limits (time / memory)
-- Reduce copy–paste cycles into the HubSpot UI
-
-Do **not** use it to:
-
-- Fully emulate HubSpot’s infrastructure
-- Mock HubSpot APIs or rate limits
-- Replace integration or end-to-end tests _(in development)_
-
----
-
-## Core Capabilities
-
-- Local execution of JS and Python custom code actions
-- Fixture-based event input
-- Assertions against output and metadata
-- Snapshot testing for regression detection
-- Execution budgets (time and memory)
-- Flaky-run detection via repeat execution
-- Machine-readable summary output (CI-friendly)
-
----
-
-## Documentation
+It does not mock the HubSpot API or copy HubSpot's servers and limits. If your action calls HubSpot, it makes a real request with the token you provide.
 
 ```{toctree}
+:caption: Start here
 :maxdepth: 1
+:hidden:
 
 getting-started
 project-structure
 configuration
 running-actions
+```
+
+```{toctree}
+:caption: Checks
+:maxdepth: 1
+:hidden:
+
 assertions
 snapshots
 budgets
-runtime
-cicd-promotion
-github-actions
 ```
 
----
+```{toctree}
+:caption: Deploy and integrate
+:maxdepth: 1
+:hidden:
 
-## Scope and Non-Goals
-
-hsemulator is intentionally focused.
-
-It does **not** attempt to:
-
-- Fully reproduce HubSpot’s runtime environment
-- Provide API mocks or request replay
-- Replace production monitoring or E2E tests
-
-Its purpose is fast, deterministic local iteration.
-
----
+cicd-promotion
+github-actions
+runtime
+```
 
 ## Links
 
-- GitHub repository: [https://github.com/morganzwest/hsemulator](https://github.com/morganzwest/hsemulator)
-- Issues and feature requests: [https://github.com/morganzwest/hsemulator/issues](https://github.com/morganzwest/hsemulator/issues)
+- [Source code](https://github.com/morganzwest/hsemulator) and [example projects](https://github.com/morganzwest/hsemulator/tree/main/examples)
+- [Changelog](https://github.com/morganzwest/hsemulator/blob/main/CHANGELOG.md)
+- [Report a bug or request a feature](https://github.com/morganzwest/hsemulator/issues)

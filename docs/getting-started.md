@@ -1,162 +1,127 @@
-# Getting Started
+# Getting started
 
-This guide gets you from zero to a successful local run as quickly as possible.
+This guide takes you from installing hsemulator to running your own action.
 
----
+You need **Node.js** for JavaScript actions or **Python 3** for Python actions, available on your `PATH`. Ideally use the same version as your action uses in HubSpot.
 
-## Installation
+## Install
 
-hsemulator is distributed as a standalone binary.
+The project is called hsemulator. The command is `hsemulate`.
 
-### Recommended: Scoop (Windows)
+### Windows
 
-**Scoop is the preferred installation method** and will always have the most up-to-date releases.
+With winget, which is built into Windows:
+
+```powershell
+winget install MorganZWest.HSEmulate
+```
+
+Or with [Scoop](https://scoop.sh):
 
 ```powershell
 scoop bucket add hsemulate https://github.com/morganzwest/scoop-hsemulate
 scoop install hsemulate
 ```
 
-Upgrade with:
+Or download and run the installer from the [latest release](https://github.com/morganzwest/hsemulator/releases/latest). It adds `hsemulate` to your `PATH`.
 
-```powershell
-scoop update hsemulate
+```{note}
+New versions reach winget later than Scoop and the installer, because Microsoft reviews each one. If `hsemulate --version` is older than the [latest release](https://github.com/morganzwest/hsemulator/releases/latest), use one of the other two.
 ```
-
----
-
-### Winget (Windows)
-
-hsemulator is available on Winget as:
-
-```
-MorganZWest.HSEmulate
-```
-
-Install with:
-
-```powershell
-winget install MorganZWest.HSEmulate
-```
-
-⚠️ **Important**
-
-**NOT ALL VERSIONS WILL BE RELEASED ON WINGET.**
-Winget releases are intentionally less frequent due to review latency and immutability requirements.
-
-If you want faster access to new versions, **use Scoop instead**.
-
----
-
-### Manual download
-
-You can also download and run the Windows installer directly from GitHub Releases:
-
-[https://github.com/morganzwest/hsemulator/releases](https://github.com/morganzwest/hsemulator/releases)
-
-The installer:
-
-* Installs `hsemulate.exe`
-* Adds it to your `PATH`
-
----
 
 ### Linux
 
-Download the binary from the [latest release](https://github.com/morganzwest/hsemulator/releases/latest) (the file ending in `linux-x64`), then:
+Download the file ending in `linux-x64` from the [latest release](https://github.com/morganzwest/hsemulator/releases/latest). It runs on any x64 distribution.
 
 ```bash
 chmod +x hsemulate-*-linux-x64
 sudo mv hsemulate-*-linux-x64 /usr/local/bin/hsemulate
 ```
 
----
-
 ### macOS, or from source
 
-With [Rust](https://rustup.rs) installed:
+With [Rust](https://rustup.rs) 1.85 or later:
 
 ```bash
-cargo install --git https://github.com/morganzwest/hsemulator
+cargo install --locked --git https://github.com/morganzwest/hsemulator
 ```
 
----
+### Check it works
 
-### Verify installation
-
-Open a new terminal so it picks up the updated `PATH`, then run:
+Open a new terminal, so it finds the command, then run:
 
 ```bash
 hsemulate --version
 ```
 
----
+## Run the example
 
-## Initialise a Project
-
-In an empty directory, choose one:
+In an empty folder, create a project:
 
 ```bash
-hsemulate init js
-hsemulate init python
-```
-
-This scaffolds a minimal project structure with:
-
-* Configuration
-* Example action depending on js/python parameter
-* Example fixture
-* Example assertions
-
----
-
-## Run the Example Action
-
-From the project root:
-
-```bash
+hsemulate init js     # or: hsemulate init python
 hsemulate run
 ```
 
-You should see:
+You should see the action's logs, followed by the result:
 
-* The action being executed
-* The action's logs, streamed to stderr
-* A success summary
+```text
+OK /home/me/my-action/actions/action.js
+fixture: fixtures/event.json
+time: 121ms
+memory: 56.6MB
+output:
+{
+  "outputFields": {
+    "success": true
+  }
+}
+```
 
-If this works, your environment is correctly set up.
+That run also saved the output as a [snapshot](snapshots.md). Later runs fail if the output changes.
 
----
+## Use your own action
 
-## Minimal Workflow
+1. Replace the code in `actions/action.js` (or `action.py`) with yours.
+2. Install any packages it imports, such as `npm install @hubspot/api-client` or `pip install hubspot-api-client`.
+3. Replace `fixtures/event.json` with a real event. To get one, add `console.log(JSON.stringify(event))` to the action in HubSpot (in Python, `print(json.dumps(event))`), test it there, and copy the log.
+4. If the action needs a token or other secret, put it in a [`.env` file](configuration.md#env).
+5. Delete the `snapshots/` folder, which holds the example's output.
+6. Run `hsemulate run --watch`, which runs the action again each time you save.
 
-The typical workflow is:
+When it works, paste the same code back into HubSpot, or let hsemulator [deploy it for you](cicd-promotion.md).
 
-1. Paste your HubSpot custom code into `actions/`
-2. Install any packages it imports, such as `npm install @hubspot/api-client` or `pip install hubspot-api-client`
-3. Capture a real HubSpot event as a fixture
-4. Delete the `snapshots/` folder if you ran the example first, because it holds the example's output
-5. Run locally with `hsemulate run`
-6. Add assertions or snapshots
-7. Iterate until deterministic and correct
-8. Paste the same code back into HubSpot
+### Return the result in JavaScript
 
-No code changes are required between local and HubSpot execution.
+The JavaScript example passes its result to `callback()`. HubSpot's Node.js 24 runtime [doesn't support that](https://developers.hubspot.com/docs/api-reference/legacy/automation/workflow-actions/upgrade-custom-code-actions-to-node-24), and new HubSpot actions can no longer use Node.js 20. Return the result instead:
 
----
+```js
+exports.main = async (event) => {
+  return { outputFields: { success: true } };
+};
+```
 
-## Requirements
+hsemulator accepts both styles on every Node version, so it won't warn you about this.
 
-* **Node.js** for JavaScript actions
-* **Python 3** for Python actions (`python3` is used if there is no `python` command)
+## Upgrade
 
-The runtimes must be available on your system `PATH`.
+```powershell
+winget upgrade MorganZWest.HSEmulate
+scoop update hsemulate
+```
 
----
+Otherwise, install the new version over the old one.
 
-## Next Steps
+### Coming from 0.4.1 or earlier
 
-* Review **Project Structure** to understand generated files
-* Configure `config.yaml` for your action
-* Add **assertions** and **snapshots** to lock in behaviour
-* Use **budgets** to prevent performance regressions
+- **GitHub workflow:** change `${ secrets.HUBSPOT_TOKEN }` to `${{ secrets.HUBSPOT_TOKEN }}`.
+- **`config.yaml`:** remove the placeholder `HUBSPOT_TOKEN` under `env`. It replaces your real token.
+- **Python `assertions.json`:** change `callback.outputFields.` to `outputFields.`.
+- **Snapshots:** delete any that contain `"ok": false`. Failed runs used to be saved.
+- **Promotion:** run `hsemulate test` again before your next `hsemulate promote`. If an earlier promotion broke a JavaScript action by adding a `#` comment, promoting again repairs it.
+
+## Next steps
+
+- [Project structure](project-structure.md): what each file is for
+- [Configuration](configuration.md): every option in `config.yaml`
+- [Assertions](assertions.md) and [snapshots](snapshots.md): check the output automatically

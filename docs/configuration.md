@@ -1,12 +1,6 @@
-# Configuration (`config.yaml`)
+# Configuration
 
-`config.yaml` defines how hsemulator runs your action.
-
-It is declarative and explicit by design—there is no hidden or global configuration.
-
----
-
-## Minimal Example
+`config.yaml` tells hsemulator what to run and how to check it. The smallest useful file is:
 
 ```yaml
 version: 1
@@ -17,158 +11,64 @@ action:
 
 fixtures:
   - fixtures/event.json
-
-runtime:
-  node: node
-
-output:
-  mode: stdout
 ```
 
-This is the smallest valid configuration.
+## All options
 
----
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `version` | | Always `1`. |
+| `action.type` | required | `js` or `python`. |
+| `action.entry` | required | The action file: `.js`, `.mjs` or `.cjs` for `js`, and `.py` for `python`. |
+| `fixtures` | required | One or more JSON event files. The action runs once for each. |
+| `env` | none | Environment variables for the action. See [below](#env). |
+| `runtime.node` | `node` | Command or full path used to run JavaScript. |
+| `runtime.python` | `python` | Command or full path used to run Python. If there is no `python`, `python3` is used. |
+| `output.mode` | `simple` | How results are shown. See [below](#output). |
+| `output.file` | none | Where to write results. Required when `output.mode` is `file`. |
+| `assertions` | none | Checks written directly in this file. See [Assertions](assertions.md). |
+| `assertions_file` | none | A JSON file of checks. Use this or `assertions`, not both. |
+| `snapshots.enabled` | `false` | Compare output with saved [snapshots](snapshots.md). `hsemulate init` turns this on. |
+| `snapshots.ignore` | none | Accepted, but has **no effect yet**. |
+| `budgets.duration_ms` | none | Fail runs slower than this. See [Budgets](budgets.md). |
+| `budgets.memory_mb` | none | Fail runs that use more memory than this. |
+| `repeat` | `1` | Runs per fixture, to find [flaky actions](running-actions.md#repeat-runs). |
+| `watch` | `false` | Same as `hsemulate run --watch`. |
+| `mode` | `normal` | `ci` makes `hsemulate run` stop at the first failure and print no results, only errors. `hsemulate test` sets it for you. |
 
-## Full Example
+Options with misspelled names are ignored without a warning, so check the spelling if one seems to do nothing.
 
-```yaml
-version: 1
-
-action:
-  type: js
-  entry: actions/action.js
-
-fixtures:
-  - fixtures/event.json
-
-env:
-  HUBSPOT_TOKEN: "pat-your-token-here"
-  HUBSPOT_BASE_URL: "https://api.hubapi.com"
-
-runtime:
-  node: node
-  python: python
-
-output:
-  mode: stdout
-
-snapshots:
-  enabled: true
-
-budgets:
-  duration_ms: 500
-  memory_mb: 128
+```{important}
+All paths are relative to the folder you run `hsemulate` from, not to `config.yaml`. Run it from the top folder of your project.
 ```
-
----
-
-## Top-Level Fields
-
-### `version`
-
-Configuration schema version.
-
-Set this to `1`, the only version so far.
-
----
-
-## `action`
-
-Defines the custom code action to execute.
-
-```yaml
-action:
-  type: js | python
-  entry: actions/action.js
-```
-
-* `type` determines which runtime shim is used
-* `entry` is the file executed for each fixture
-
-The code should be identical to what is pasted into HubSpot.
-
----
-
-## `fixtures`
-
-List of event payloads to execute.
-
-```yaml
-fixtures:
-  - fixtures/event.json
-```
-
-* Each fixture is run independently
-* Multiple fixtures result in multiple executions
-* Failures are aggregated into the final result
-
----
 
 ## `env`
 
-Environment variables injected at runtime.
-
 ```yaml
 env:
-  HUBSPOT_TOKEN: "pat-..."
+  HUBSPOT_BASE_URL: "https://api.hubapi.com"
 ```
 
-* Values are exposed to the action exactly as environment variables
-* Useful for tokens, base URLs, or feature flags
-* Values here **replace** variables of the same name from your shell or CI. Leave `HUBSPOT_TOKEN` out if it is set as an environment variable
-* Secrets should **not** be committed to version control
+Your action reads these like any environment variable, just as it reads secrets in HubSpot. If the same variable is set in several places, the first of these wins:
 
----
+1. `env` in `config.yaml`
+2. Your shell or CI
+3. A `.env` file in the current folder or one above it
 
-## `runtime`
+Keep tokens out of `config.yaml`. Locally, put them in `.env` and add that file to `.gitignore`:
 
-Defines how the action is executed on your system.
-
-```yaml
-runtime:
-  node: node
-  python: python
+```text
+HUBSPOT_TOKEN=pat-your-token-here
 ```
-
-* Values must resolve via your system `PATH`
-* Only the runtime matching `action.type` is used
-* No sandboxing is applied beyond the process boundary
-* HubSpot currently only uses Python 3.9, this is not enforced locally
-
----
 
 ## `output`
 
-Controls how execution output is emitted.
-
-```yaml
-output:
-  mode: stdout
-  # file: results.json
-```
-
----
-
-### `mode`
-
-Determines how logs and the final execution summary are written.
-
-Supported modes:
-
-* **`simple`** (default)
-  Human-readable pass/fail status, timing, memory and output.
-
-* **`stdout`**
-  The full result as one line of JSON, for piping into other tools.
-
-* **`pretty`**
-  The full result as indented JSON.
-
-* **`file`**
-  Writes output to a file instead of stdout.
-  Requires `file` to be specified.
-
-Example:
+| `mode` | Result |
+| --- | --- |
+| `simple` | A readable summary: pass or fail, time, memory and output. |
+| `stdout` | One line of JSON per run, for other tools to read. |
+| `pretty` | The same JSON, indented. |
+| `file` | Indented JSON written to `output.file` instead of the terminal. With several runs, the file holds a list. |
 
 ```yaml
 output:
@@ -176,97 +76,36 @@ output:
   file: results.json
 ```
 
----
+The JSON looks like this. `failures` is added when a run fails, and `run` and `runs` are added to `meta` when `repeat` is above 1. The `output` part is explained in [Assertions](assertions.md#what-you-can-check).
 
-### Notes
-
-* The action's own logs always go to standard error, so standard output stays parseable
-* Exit codes are consistent across all modes
-* For CI, use `hsemulate test`, which always prints one line of JSON
-
----
-
-## `snapshots`
-
-Controls snapshot testing behaviour.
-
-```yaml
-snapshots:
-  enabled: true
+```json
+{
+  "meta": {
+    "action": "/home/me/my-action/actions/action.js",
+    "duration_ms": 77,
+    "fixture": "fixtures/event.json",
+    "max_rss_kb": 58100
+  },
+  "ok": true,
+  "output": {
+    "callback": { "outputFields": { "success": true } },
+    "error": null,
+    "language": "node",
+    "ok": true,
+    "outputFields": null
+  }
+}
 ```
 
-* When enabled, output is compared to stored snapshots
-* An `ignore` list is accepted but **not applied yet**: every value is compared
-* Snapshot mismatches fail the run
+The action's own logs always go to standard error, so they never mix with the JSON. Set the `NO_COLOR` environment variable to turn colours off.
 
----
-
-## `budgets`
-
-Defines execution limits.
-
-```yaml
-budgets:
-  duration_ms: 500
-  memory_mb: 128
-```
-
-* Violations cause the run to fail
-* Useful for detecting performance regressions
-* Applied per execution, per fixture
-* Memory budgets are **experimental** and may result in unexpected behavior.
-
-
----
-
-## `assertions` and `assertions_file`
-
-Checks applied to the output. Set one or the other, not both. See [Assertions](assertions.md).
-
-```yaml
-assertions_file: assertions.json
-```
-
----
-
-## `repeat` and `watch`
-
-```yaml
-repeat: 5    # run each fixture five times
-watch: true  # same as `hsemulate run --watch`
-```
-
----
-
-## Paths
-
-All paths are relative to the directory you run `hsemulate` from, not to the location of `config.yaml`. Run it from the project root.
-
----
-
-## Configuration Validation
-
-You can validate your configuration without running any code using:
+## Check your configuration
 
 ```bash
 hsemulate validate
-```
-
-By default, this validates `./config.yaml`. To validate a different file:
-
-```bash
 hsemulate validate --config path/to/config.yaml
 ```
 
-### What validation checks
+This checks required options, file types, that the action and fixtures exist, and that fixtures are valid JSON. It doesn't run the action, open `assertions_file`, or check that Node or Python is installed.
 
-The validation command loads the configuration and performs all structural and semantic checks, including:
-
-* Required fields (for example, `action.type` and `action.entry`)
-* Action type and file extension compatibility
-* Existence and validity of fixture files
-* Runtime configuration sanity
-* Output, budget, and assertion consistency
-
-If validation succeeds, the command exits with status `0` and prints a confirmation message.
-If validation fails, a clear, human-readable error is shown and the command exits non-zero.
+It prints `Config is valid`, or explains the problem and exits with code `1`.

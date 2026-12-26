@@ -6,11 +6,11 @@
 
 [Setup]
 AppName=HSEmulate
-AppVersion=0.4.1
+AppVersion=0.4.2
 
 ; Windows metadata (important for winget & Apps & Features)
-VersionInfoVersion=0.4.1
-VersionInfoProductVersion=0.4.1
+VersionInfoVersion=0.4.2
+VersionInfoProductVersion=0.4.2
 VersionInfoProductName=HSEmulate
 VersionInfoDescription=HSEmulate CLI
 
@@ -18,7 +18,7 @@ DefaultDirName={localappdata}\HSEmulate
 DisableProgramGroupPage=yes
 
 OutputDir=dist
-OutputBaseFilename=hsemulate-0.4.1-windows-x64-installer
+OutputBaseFilename=hsemulate-0.4.2-windows-x64-installer
 
 Compression=lzma
 SolidCompression=yes

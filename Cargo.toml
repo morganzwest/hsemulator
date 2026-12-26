@@ -1,11 +1,11 @@
 # Cargo.toml
 [package]
 name = "hsemulate"
-version = "0.4.1"
+version = "0.4.2"
 edition = "2021"
 description = "Local runner for HubSpot Workflow Custom Code Actions (JS/Python) with assertions, snapshots, flaky detection, and budgets."
 license = "MIT"
-rust-version = "1.83"
+rust-version = "1.85"
 repository = "https://github.com/morganzwest/hsemulator"
 documentation = "https://hsemulator.readthedocs.io/"
 readme = "README.md"

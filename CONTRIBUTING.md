@@ -31,6 +31,8 @@ cargo test
 
 CI also checks `Cargo.lock` against published advisories, on pull requests and once a week. To run it yourself, install [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and use `cargo deny check advisories`. If an advisory has no fix, add it to `deny.toml` with a reason.
 
+On Windows, `.cargo/config.toml` builds the C runtime into `hsemulate.exe`, so it starts without the Visual C++ Redistributable. CI fails if the binary still needs a C runtime DLL. A `RUSTFLAGS` environment variable replaces that setting, so leave it unset, or add `-C target-feature=+crt-static` to it.
+
 - Add a test for bug fixes and new behaviour. Unit tests sit beside the code, and end-to-end tests are in `tests/cli.rs`.
 - Update `docs/` and the help text in `src/cli.rs` when a command, option or output changes. To preview the docs, run this and open `docs/_build/index.html`:
 
@@ -58,5 +60,9 @@ CI also checks `Cargo.lock` against published advisories, on pull requests and o
 
 1. Update the version in `Cargo.toml`, `Cargo.lock` and `installer.iss`, and date the changelog entry.
 2. Push a matching tag, such as `v0.4.2`. The release workflow refuses a tag that doesn't match.
-3. Review and publish the draft release. Scoop updates automatically.
-4. Submit the new installer to winget: `wingetcreate update MorganZWest.HSEmulate --version <version> --urls <installer URL> --submit`.
+3. Review the draft release. Check that `hsemulate.exe` from its Windows ZIP starts on a PC or virtual machine without the Visual C++ Redistributable, because GitHub's build machines have it installed.
+4. Publish the release. Scoop updates automatically.
+5. Submit the new installer to winget:
+   1. Run `wingetcreate update MorganZWest.HSEmulate --version <version> --urls <installer URL> --out <folder>`.
+   2. In the new `MorganZWest.HSEmulate.installer.yaml`, delete the `Dependencies` section if it lists `Microsoft.VCRedist.2015+.x64`. Versions after 0.4.2 don't need it, but it can be carried over from the previous version's manifest.
+   3. Run `wingetcreate submit <folder with the new manifest files>`.

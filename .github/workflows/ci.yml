@@ -45,6 +45,11 @@ jobs:
         with:
           python-version: "3.12"
       - run: cargo test --locked
+      # Pull requests don't make a release build, but this one is linked the same way
+      - name: Check that the Windows binary includes the C runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/check-windows-runtime.ps1 target/debug/hsemulate.exe
 
   # Also checks the oldest supported Rust version, which the Dockerfile pins
   docker:
@@ -79,6 +84,11 @@ jobs:
       - name: Build Windows binary
         if: runner.os == 'Windows'
         run: cargo build --release --locked
+
+      - name: Check that the Windows binary includes the C runtime
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./.github/scripts/check-windows-runtime.ps1 target/release/hsemulate.exe
 
       - name: Build Windows installer
         if: runner.os == 'Windows'

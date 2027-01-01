@@ -1,0 +1,4 @@
+# Include the C runtime in hsemulate.exe, so it starts on a clean Windows.
+# Setting RUSTFLAGS replaces this instead of adding to it.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

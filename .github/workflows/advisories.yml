@@ -1,0 +1,21 @@
+name: Advisories
+
+on:
+  pull_request:
+  schedule:
+    # Mondays, to catch advisories published since the last change
+    - cron: "17 6 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  cargo-deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Known exceptions and their reasons are in deny.toml
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check advisories
+          arguments: --all-features --locked

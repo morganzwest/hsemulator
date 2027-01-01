@@ -567,7 +567,7 @@ mod promotion {
     use super::*;
     use serde_json::json;
     use std::io::{BufRead, BufReader};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard};
 
     const SOURCE: &str = "exports.main = async () => ({ outputFields: { success: true } });";
 
@@ -577,28 +577,77 @@ mod promotion {
         serde_json::from_str(include_str!("data/workflow.json")).unwrap()
     }
 
-    /// Serves one workflow and keeps every update it receives.
+    /// Serves one workflow and keeps every update it accepts.
     struct HubSpot {
         url: String,
-        updates: Arc<Mutex<Vec<Value>>>,
+        state: Arc<Mutex<State>>,
+    }
+
+    struct State {
+        workflow: Value,
+        updates: Vec<Value>,
+        /// Code that someone saves in HubSpot just before the next update arrives.
+        edit_before_update: Option<String>,
+    }
+
+    impl State {
+        fn save(&mut self, mut workflow: Value) {
+            let revision: u32 = self.workflow["revisionId"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap();
+            workflow["revisionId"] = json!((revision + 1).to_string());
+            self.workflow = workflow;
+        }
+
+        /// Changes the action's code as HubSpot's editor would.
+        fn edit(&mut self, code: &str) {
+            let mut workflow = self.workflow.clone();
+            workflow["actions"][1]["sourceCode"] = json!(code);
+            self.save(workflow);
+        }
     }
 
     impl HubSpot {
         fn start() -> Self {
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let url = format!("http://{}", listener.local_addr().unwrap());
-            let updates = Arc::new(Mutex::new(Vec::new()));
+            let state = Arc::new(Mutex::new(State {
+                workflow: workflow(),
+                updates: Vec::new(),
+                edit_before_update: None,
+            }));
 
-            let received = Arc::clone(&updates);
+            let shared = Arc::clone(&state);
             std::thread::spawn(move || {
                 for stream in listener.incoming() {
-                    Self::answer(stream.unwrap(), &received);
+                    Self::answer(stream.unwrap(), &shared);
                 }
             });
-            HubSpot { url, updates }
+            HubSpot { url, state }
         }
 
-        fn answer(mut stream: TcpStream, updates: &Mutex<Vec<Value>>) {
+        fn state(&self) -> MutexGuard<'_, State> {
+            self.state.lock().unwrap()
+        }
+
+        fn code(&self) -> String {
+            let code = &self.state().workflow["actions"][1]["sourceCode"];
+            code.as_str().unwrap().to_owned()
+        }
+
+        /// Edits the promoted code below its marker, and returns the result.
+        fn edit_promoted_code(&self) -> String {
+            let edited = self
+                .code()
+                .replace("success: true", "success: 'urgent fix'");
+            assert_ne!(edited, self.code());
+            self.state().edit(&edited);
+            edited
+        }
+
+        fn answer(mut stream: TcpStream, state: &Mutex<State>) {
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut request = String::new();
             reader.read_line(&mut request).unwrap();
@@ -617,14 +666,25 @@ mod promotion {
             let mut body = vec![0; length];
             reader.read_exact(&mut body).unwrap();
 
-            let mut updates = updates.lock().unwrap();
+            let mut state = state.lock().unwrap();
             let (status, reply) = match request.trim_end() {
                 "GET /automation/v4/flows/3549922549 HTTP/1.1" => {
-                    ("200 OK", updates.last().cloned().unwrap_or_else(workflow))
+                    ("200 OK", state.workflow.clone())
                 }
                 "PUT /automation/v4/flows/3549922549 HTTP/1.1" => {
-                    updates.push(serde_json::from_slice(&body).unwrap());
-                    ("200 OK", json!({ "revisionId": "8" }))
+                    if let Some(code) = state.edit_before_update.take() {
+                        state.edit(&code);
+                    }
+                    let update: Value = serde_json::from_slice(&body).unwrap();
+                    // HubSpot only documents that the revision must be the current
+                    // one. The status and message here are made up.
+                    if update["revisionId"] == state.workflow["revisionId"] {
+                        state.updates.push(update.clone());
+                        state.save(update);
+                        ("200 OK", state.workflow.clone())
+                    } else {
+                        ("409 Conflict", json!({ "message": "stale revisionId" }))
+                    }
                 }
                 _ => ("404 Not Found", json!({})),
             };
@@ -640,7 +700,7 @@ mod promotion {
 
         /// Checks that there was one update, which changed only the action's code.
         fn assert_only_the_code_changed(&self) {
-            let updates = self.updates.lock().unwrap();
+            let updates = &self.state().updates;
             assert_eq!(updates.len(), 1);
 
             let code = updates[0]["actions"][1]["sourceCode"].as_str().unwrap();
@@ -672,16 +732,46 @@ mod promotion {
         dir
     }
 
-    fn promote(dir: &TempDir, hubspot: &HubSpot) -> Output {
-        let out = Command::new(env!("CARGO_BIN_EXE_hsemulate"))
-            .args(["promote", "production", "--force"])
+    fn try_promote(dir: &TempDir, hubspot: &HubSpot, flags: &[&str]) -> Output {
+        Command::new(env!("CARGO_BIN_EXE_hsemulate"))
+            .args(["promote", "production"])
+            .args(flags)
             .current_dir(dir.path())
             .env("HUBSPOT_TOKEN", "test-token")
             .env("HSEMULATE_TEST_HUBSPOT_URL", &hubspot.url)
             .output()
-            .expect("binary runs");
+            .expect("binary runs")
+    }
+
+    fn promote(dir: &TempDir, hubspot: &HubSpot) -> Output {
+        let out = try_promote(dir, hubspot, &["--force"]);
         assert!(out.status.success(), "{}", terminal(&out));
         out
+    }
+
+    /// Saves the local action and tests it, so it can be promoted without --force.
+    fn save_and_test(dir: &TempDir, source: &str) {
+        fs::write(dir.path().join("actions/action.js"), source).unwrap();
+        let out = hsemulate(dir.path(), &["test"]);
+        assert!(out.status.success(), "{}", terminal(&out));
+    }
+
+    fn promote_over_http(server: &Server, options: Value) -> (bool, Value) {
+        let mut body = json!({
+            "hubspot_token": "test-token",
+            "workflow_id": "3549922549",
+            "selector": { "type": "secret", "value": "HS_ACTION__RENAME_CONTACT" },
+            "source_code": SOURCE
+        });
+        for (key, value) in options.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+
+        let reply = server.post("/promote", Some("Bearer test-key"), &body.to_string());
+        let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+        let ok = head.starts_with("HTTP/1.1 200");
+        assert!(ok || head.starts_with("HTTP/1.1 400"), "{reply}");
+        (ok, serde_json::from_str(body).unwrap())
     }
 
     #[test]
@@ -695,16 +785,8 @@ mod promotion {
     fn runtime_promote_sends_back_the_whole_workflow() {
         let hubspot = HubSpot::start();
         let server = Server::start("test-key", Some(&hubspot.url));
-        let body = json!({
-            "hubspot_token": "test-token",
-            "workflow_id": "3549922549",
-            "selector": { "type": "secret", "value": "HS_ACTION__RENAME_CONTACT" },
-            "source_code": SOURCE,
-            "force": true
-        });
-
-        let reply = server.post("/promote", Some("Bearer test-key"), &body.to_string());
-        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let (ok, reply) = promote_over_http(&server, json!({ "force": true }));
+        assert!(ok, "{reply}");
         hubspot.assert_only_the_code_changed();
     }
 
@@ -720,6 +802,167 @@ mod promotion {
             out.contains("doesn't accept changes to NODE20X actions"),
             "{out}"
         );
-        assert_eq!(hubspot.updates.lock().unwrap().len(), 1);
+        assert_eq!(hubspot.state().updates.len(), 1);
+    }
+
+    #[test]
+    fn promote_refuses_to_overwrite_an_edit_made_in_hubspot() {
+        let hubspot = HubSpot::start();
+        let dir = promotable_project();
+        promote(&dir, &hubspot);
+        let edited = hubspot.edit_promoted_code();
+
+        // With the same local code, which used to count as up to date, and with newer code
+        for source in [SOURCE.to_owned(), format!("// v2\n{SOURCE}")] {
+            save_and_test(&dir, &source);
+            let out = try_promote(&dir, &hubspot, &[]);
+            assert!(!out.status.success(), "{}", terminal(&out));
+            assert!(
+                stderr(&out).contains("edited in HubSpot"),
+                "{}",
+                stderr(&out)
+            );
+            assert_eq!(hubspot.code(), edited);
+        }
+
+        let out = stderr(&promote(&dir, &hubspot));
+        assert!(out.contains("WARNING: The action was edited"), "{out}");
+        assert!(hubspot.code().ends_with(&format!("\n// v2\n{SOURCE}")));
+    }
+
+    #[test]
+    fn promote_replaces_unedited_code_without_force() {
+        let hubspot = HubSpot::start();
+        let dir = promotable_project();
+        // Ends in a blank line, which the marker's hash covers
+        fs::write(
+            dir.path().join("actions/action.js"),
+            format!("{SOURCE}\n\n"),
+        )
+        .unwrap();
+        promote(&dir, &hubspot);
+
+        save_and_test(&dir, &format!("{SOURCE}\n\n"));
+        let out = try_promote(&dir, &hubspot, &[]);
+        assert!(out.status.success(), "{}", terminal(&out));
+        assert!(
+            stderr(&out).contains("already up to date"),
+            "{}",
+            stderr(&out)
+        );
+
+        save_and_test(&dir, &format!("// v2\n{SOURCE}\n"));
+        let out = try_promote(&dir, &hubspot, &[]);
+        assert!(out.status.success(), "{}", terminal(&out));
+        assert!(!stderr(&out).contains("edited"), "{}", stderr(&out));
+        assert_eq!(hubspot.state().updates.len(), 2);
+    }
+
+    #[test]
+    fn promote_continues_once_the_edit_is_in_the_local_file() {
+        let hubspot = HubSpot::start();
+        let dir = promotable_project();
+        promote(&dir, &hubspot);
+
+        let edited = hubspot.code().replace("exports", "// urgent fix\nexports");
+        hubspot.state().edit(&edited);
+        save_and_test(&dir, &edited);
+
+        // The first one updates the marker, so that the second finds nothing to do
+        for expected in ["Updating action", "already up to date"] {
+            let out = try_promote(&dir, &hubspot, &[]);
+            assert!(out.status.success(), "{}", terminal(&out));
+            assert!(stderr(&out).contains(expected), "{}", stderr(&out));
+        }
+        assert_eq!(hubspot.state().updates.len(), 2);
+    }
+
+    #[test]
+    fn dry_run_reports_an_edit_and_changes_nothing() {
+        let hubspot = HubSpot::start();
+        let dir = promotable_project();
+        promote(&dir, &hubspot);
+        let edited = hubspot.edit_promoted_code();
+
+        let settings = dir.path().join(".hsemulator/cicd.yaml");
+        let yaml = fs::read_to_string(&settings).unwrap();
+        fs::write(
+            &settings,
+            format!("{yaml}    deploy: {{ dry_run: true }}\n"),
+        )
+        .unwrap();
+        save_and_test(&dir, SOURCE);
+
+        let out = try_promote(&dir, &hubspot, &[]);
+        assert!(!out.status.success(), "{}", terminal(&out));
+        for out in [out, promote(&dir, &hubspot)] {
+            assert!(
+                stderr(&out).contains("edited in HubSpot"),
+                "{}",
+                stderr(&out)
+            );
+        }
+        assert_eq!(hubspot.code(), edited);
+    }
+
+    #[test]
+    fn promote_does_not_overwrite_an_edit_made_while_it_runs() {
+        let hubspot = HubSpot::start();
+        let dir = promotable_project();
+        promote(&dir, &hubspot);
+
+        let edited = hubspot.code().replace("success: true", "success: 'urgent'");
+        hubspot.state().edit_before_update = Some(edited.clone());
+        save_and_test(&dir, &format!("// v2\n{SOURCE}"));
+
+        // HubSpot refuses the old revision, then the edit is found
+        for expected in ["HubSpot PUT flow failed", "edited in HubSpot"] {
+            let out = try_promote(&dir, &hubspot, &[]);
+            assert!(!out.status.success(), "{}", terminal(&out));
+            assert!(stderr(&out).contains(expected), "{}", stderr(&out));
+            assert_eq!(hubspot.code(), edited);
+        }
+    }
+
+    #[test]
+    fn runtime_promote_refuses_to_overwrite_an_edit_made_in_hubspot() {
+        let hubspot = HubSpot::start();
+        let server = Server::start("test-key", Some(&hubspot.url));
+
+        // The code in HubSpot wasn't promoted by hsemulator yet
+        let (ok, reply) = promote_over_http(&server, json!({ "force": true }));
+        assert!(ok, "{reply}");
+        assert!(reply["warning"].is_string(), "{reply}");
+
+        let (ok, reply) = promote_over_http(&server, json!({}));
+        assert!(ok, "{reply}");
+        assert_eq!(reply["status"], "noop");
+
+        let edited = hubspot.edit_promoted_code();
+        for options in [
+            json!({}),
+            json!({ "dry_run": true }),
+            json!({ "source_code": format!("// v2\n{SOURCE}") }),
+        ] {
+            let (ok, reply) = promote_over_http(&server, options);
+            assert!(!ok, "{reply}");
+            let error = reply["error"].as_str().unwrap();
+            assert!(error.contains("edited in HubSpot"), "{error}");
+        }
+
+        for dry_run in [true, false] {
+            assert_eq!(hubspot.code(), edited);
+            let options = json!({ "force": true, "dry_run": dry_run });
+            let (ok, reply) = promote_over_http(&server, options);
+            assert!(ok, "{reply}");
+            assert!(reply["warning"].is_string(), "{reply}");
+        }
+        assert!(hubspot.code().ends_with(&format!("\n{SOURCE}")));
+
+        // Nothing unusual is replaced, so there is no warning
+        let options = json!({ "source_code": format!("// v2\n{SOURCE}") });
+        let (ok, reply) = promote_over_http(&server, options);
+        assert!(ok, "{reply}");
+        assert_eq!(reply.get("warning"), None, "{reply}");
     }
 }

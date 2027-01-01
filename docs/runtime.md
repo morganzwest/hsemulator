@@ -163,10 +163,10 @@ This updates an action in HubSpot, like [`hsemulate promote`](cicd-promotion.md)
 | `selector` | Required. A [secret name](cicd-promotion.md#2-identify-the-action) used by exactly one custom code action in the workflow. |
 | `source_code` | Required. |
 | `runtime` | Optional. HubSpot's API name for the [version to switch to](cicd-promotion.md#3-select-a-supported-version-in-hubspot). Leave it out to keep the current one. |
-| `force` | Overwrite code hsemulator didn't write. Needed the first time. Default `false`. |
+| `force` | Overwrite code hsemulator didn't write, including edits made in HubSpot. Needed the first time. Default `false`. |
 | `dry_run` | Check everything, but don't update HubSpot. Default `false`. |
 
-The rules about [overwriting](cicd-promotion.md#protection-against-overwriting) are the same as on the command line.
+The rules about [overwriting](cicd-promotion.md#protection-against-overwriting) are the same as on the command line. If the action was edited in HubSpot since the last promotion, the request is refused with code `400`, unless `force` is `true`.
 
 ### Response
 
@@ -187,6 +187,8 @@ Dry run:
 ```json
 { "ok": true, "dry_run": true, "workflow_id": "3549922549", "hash": "1e98450be755af92…", "action_index": 4 }
 ```
+
+When `force` replaces code that hsemulator didn't write, or would in a dry run, the response also has a `warning` that says so.
 
 ## Errors
 

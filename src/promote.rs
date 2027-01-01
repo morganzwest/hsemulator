@@ -23,6 +23,9 @@ const HUBSPOT_BASE_URL: &str = "https://api.hubapi.com";
 /// <https://developers.hubspot.com/docs/api-reference/automation-automation-v4-v4/guide#update-a-workflow>
 const FIELDS_LEFT_OUT_OF_UPDATES: [&str; 3] = ["createdAt", "updatedAt", "dataSources"];
 
+/// How many trailing line breaks `has_code` tries.
+const MAX_TRAILING_LINE_BREAKS: usize = 20;
+
 /// Entry point for `hsemulate promote <target> [--force]`.
 pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result<()> {
     // 1) Load cicd.yaml first
@@ -136,11 +139,12 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
         );
     }
 
-    // 8) Drift guard (checksum comment) — fail in non-force if mismatch; warn otherwise
+    // 8) Drift guard — without --force, only replace code that hsemulator promoted
     {
         let existing_source = get_action_source_code(&flow, action_index)?;
         if let Some(existing_hash) = extract_hash_marker(&existing_source) {
             if has_marker_line(&existing_source, &marker)
+                && has_code(&existing_source, &hash)
                 && !runtime_changes(&flow, action_index, t.runtime.as_deref())
             {
                 eprintln!(
@@ -150,7 +154,26 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
                 return Ok(());
             }
 
-            // Hash differs → this is a normal promotion update
+            if edited_in_hubspot(&existing_source, &existing_hash, &hash) {
+                if !force {
+                    bail!(
+                        "Refusing to overwrite action.\n\
+                        \n\
+                        Reason: The action was edited in HubSpot since hsemulator last promoted it.\n\
+                        Nothing was changed.\n\
+                        \n\
+                        To keep the edit, copy the code from HubSpot into your local file,\n\
+                        then test and promote again.\n\
+                        \n\
+                        To overwrite the edit, re-run with:\n\
+                        hsemulate promote <target> --force"
+                    );
+                }
+                eprintln!(
+                    "WARNING: The action was edited in HubSpot since the last promotion. Overwriting the edit due to --force."
+                );
+            }
+
             eprintln!("Updating action: {} → {}", existing_hash, hash);
         } else {
             // No marker = unknown origin
@@ -708,6 +731,35 @@ fn has_marker_line(source: &str, marker: &str) -> bool {
     source.lines().take(10).any(|line| line.trim() == marker)
 }
 
+/// Whether the deployed source is the code that `hash` was made from.
+///
+/// Hashing the deployed source again with `source_hash` isn't enough: it ignores
+/// one trailing line break each time, so code ending in a blank line would look edited.
+fn has_code(deployed: &str, hash: &str) -> bool {
+    // As promoted: the marker on the first line, then exactly the text that was hashed
+    if let Some((_, code)) = deployed.split_once('\n') {
+        if sha256_hex(code.as_bytes()) == hash {
+            return true;
+        }
+    }
+
+    // Line endings and trailing line breaks don't count as edits. The hash includes
+    // the trailing ones, so try a few in case HubSpot removed them.
+    let mut code = strip_hash_marker(deployed);
+    code.truncate(code.trim_end_matches('\n').len());
+    (0..=MAX_TRAILING_LINE_BREAKS).any(|_| {
+        let matches = sha256_hex(code.as_bytes()) == hash;
+        code.push('\n');
+        matches
+    })
+}
+
+/// Whether promoting would lose an edit made in HubSpot since the last promotion.
+/// An edit that is also in the local code isn't lost.
+fn edited_in_hubspot(deployed: &str, promoted_hash: &str, local_hash: &str) -> bool {
+    !has_code(deployed, promoted_hash) && !has_code(deployed, local_hash)
+}
+
 fn extract_hash_marker(source: &str) -> Option<String> {
     for line in source.lines().take(10) {
         let line = line.trim();
@@ -771,8 +823,10 @@ pub async fn promote_inline(
 
     // Drift guard
     let existing = get_action_source_code(&flow, action_index)?;
-    if extract_hash_marker(&existing).is_some() {
+    let mut warning = None;
+    if let Some(existing_hash) = extract_hash_marker(&existing) {
         if has_marker_line(&existing, &marker)
+            && has_code(&existing, &hash)
             && !runtime_changes(&flow, action_index, runtime_override)
         {
             return Ok(json!({
@@ -781,32 +835,51 @@ pub async fn promote_inline(
                 "hash": hash
             }));
         }
-    } else if !force {
-        bail!("Target action missing hsemulator-sha marker");
+
+        if edited_in_hubspot(&existing, &existing_hash, &hash) {
+            if !force {
+                bail!(
+                    "Target action was edited in HubSpot since the last promotion. Nothing was changed. \
+                    To keep the edit, copy it into source_code. To overwrite it, set force to true."
+                );
+            }
+            warning = Some("Overwriting an edit made in HubSpot since the last promotion");
+        }
+    } else {
+        if !force {
+            bail!("Target action missing hsemulator-sha marker");
+        }
+        warning = Some("Overwriting code that has no hsemulator-sha marker");
     }
+    let with_warning = |mut reply: JsonValue| {
+        if let Some(warning) = warning {
+            reply["warning"] = json!(warning);
+        }
+        reply
+    };
 
     // Build payload
     let updated_flow =
         build_updated_flow_payload(&flow, action_index, &promoted_source, runtime_override)?;
 
     if dry_run {
-        return Ok(json!({
+        return Ok(with_warning(json!({
             "ok": true,
             "dry_run": true,
             "workflow_id": workflow_id,
             "hash": hash,
             "action_index": action_index
-        }));
+        })));
     }
 
     let result = hubspot_put_flow(&client, &headers, workflow_id, &updated_flow).await?;
 
-    Ok(json!({
+    Ok(with_warning(json!({
         "ok": true,
         "workflow_id": workflow_id,
         "hash": hash,
         "revision_id": result.get("revisionId")
-    }))
+    })))
 }
 
 #[cfg(test)]
@@ -886,6 +959,92 @@ mod tests {
     fn marker_in_the_wrong_comment_style_is_not_up_to_date() {
         let broken = "# hsemulator-sha: abc\nimport x from 'x';";
         assert!(!has_marker_line(broken, "// hsemulator-sha: abc"));
+    }
+
+    /// The hashes are fixed, because promoted actions in HubSpot already contain them.
+    #[test]
+    fn unedited_code_from_any_version_is_recognised() {
+        for (source, hash) in [
+            (
+                "const a = 1;\n",
+                "cefd0dd07bfa670f7e0b825b372e76a33017fb39beaae3a4db0a742196bb99df",
+            ),
+            // Ends in a blank line
+            (
+                "const a = 1;\n\n",
+                "b79b14bd2584dd52b0f0ef042a2a4f104cda48330500e12237737cc51fbda43d",
+            ),
+            (
+                "const a = 1;\r\nconst b = 2;\r\n",
+                "0dac9242b9419b3d1b2df0c26701951dce5661e81c5c7f91075cb5bc5711d655",
+            ),
+            (
+                "const a = 1;\r\r\nconst b = 2;\r\r\n",
+                "dc611d49065d6470363e6a8da830e5c3f679d5f9340b14a8721b67340a89bae8",
+            ),
+            (
+                "import os\n\ndef main(event):\n    return {}\n\n\n",
+                "f01b821dac337ea4421ca2aa0797c087b32423d7eb46279ad23b60879eff487f",
+            ),
+        ] {
+            assert_eq!(source_hash(source), hash, "{source:?}");
+
+            // 0.4.1 and earlier could use the other language's comment
+            for comment in ["//", "#"] {
+                let code = strip_hash_marker(source);
+                let deployed = format!("{comment} hsemulator-sha: {hash}\n{code}");
+                assert!(has_code(&deployed, hash), "{deployed:?}");
+                assert!(!edited_in_hubspot(&deployed, hash, "newer local code"));
+            }
+        }
+    }
+
+    #[test]
+    fn line_endings_and_trailing_line_breaks_are_not_edits() {
+        let source = "const a = 1;\nconst b = 2;\n\n\n";
+        let hash = source_hash(source);
+        let marker = SourceLanguage::JavaScript.hash_marker(&hash);
+
+        for code in [
+            "const a = 1;\nconst b = 2;",
+            "const a = 1;\nconst b = 2;\n\n\n\n\n",
+            "const a = 1;\r\nconst b = 2;\r\n\r\n",
+        ] {
+            assert!(has_code(&format!("{marker}\n{code}"), &hash), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn edits_made_in_hubspot_are_recognised() {
+        let hash = source_hash("const a = 1;\nconst b = 2;");
+        let marker = SourceLanguage::JavaScript.hash_marker(&hash);
+
+        for deployed in [
+            format!("{marker}\nconst a = 1;\nconst b = 3;"),
+            format!("{marker}\nconst a = 1;\n  const b = 2;"),
+            format!("{marker}\n\nconst a = 1;\nconst b = 2;"),
+            format!("// urgent fix\n{marker}\nconst a = 1;\nconst b = 2;"),
+            marker.clone(),
+        ] {
+            assert!(edited_in_hubspot(&deployed, &hash, &hash), "{deployed:?}");
+        }
+    }
+
+    #[test]
+    fn an_edit_copied_into_the_local_file_is_not_lost() {
+        let promoted = source_hash("const a = 1;");
+        let deployed = format!("// hsemulator-sha: {promoted}\nconst a = 2;");
+
+        assert!(!edited_in_hubspot(
+            &deployed,
+            &promoted,
+            &source_hash(&deployed)
+        ));
+        assert!(edited_in_hubspot(
+            &deployed,
+            &promoted,
+            &source_hash("const a = 3;")
+        ));
     }
 
     #[test]

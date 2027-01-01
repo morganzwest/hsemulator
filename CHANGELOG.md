@@ -12,6 +12,10 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `init js` creates an action that returns its result, because HubSpot's Node.js 24 doesn't support `callback()`. Actions that use `callback()` still run locally.
 - `cicd init <language> action` no longer warns about a missing target when `runtime` is left out.
 - The Windows downloads start on a PC without the Microsoft Visual C++ Redistributable. Windows used to refuse to start them, unless you installed with winget, which adds it.
+- Nothing an action prints can break its result any more, including output from programs it starts, such as with `subprocess.run` or `spawnSync(..., { stdio: "inherit" })`. That output is now shown in the logs.
+- Python actions that use dataclasses with `from __future__ import annotations`, `pickle` with their own classes, or `multiprocessing` with their own functions no longer fail.
+- A Python action that returns `NaN` or infinity fails with a message that says the output isn't valid JSON.
+- An action that crashes or ends before returning a result counts as a failed run, so its logs are kept and later fixtures still run. `hsemulate run` used to stop, and the HTTP runtime answered `400` without the logs. It now answers `200` with `"ok": false`.
 - HTTP runtime: when a client disconnects, the action is stopped, along with the processes it started. They used to keep running. Stopping the server with `Ctrl+C` or a termination signal on Linux and macOS stops them too.
 - HTTP runtime: a log line that isn't valid UTF-8 no longer makes the request fail. The invalid bytes are replaced, as in `hsemulate run`.
 
@@ -20,6 +24,7 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version, even if the action is already up to date.
 - **`promote` and the HTTP runtime's `/promote` stop if the action's code was edited in HubSpot since the last promotion.** The edit used to be overwritten without a warning, or reported as "already up to date" if the local code hadn't changed. A CI job that promotes such an action now fails until you copy the edit into your local file, or promote once with `--force` (`"force": true` over HTTP). Actions promoted by earlier versions are checked too.
 - HTTP runtime: the `/promote` response has a `warning` when `force` replaces code that hsemulator didn't write.
+- Python's `print` output is shown as it is printed, in order with other logs, instead of once `main` ends. Blank lines are kept.
 - `--help` is clearer, and shows lists and examples on separate lines.
 - HTTP runtime: **`hsemulate runtime` doesn't start until `HSEMULATE_API_KEY` is set to a value that isn't blank**, and says how to set it. A server without a key used to start and answer `500` to everything except `/health`. Set a key even if you only use `/health`.
 - HTTP runtime: the key is read once, when the server starts.

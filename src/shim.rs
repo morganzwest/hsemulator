@@ -8,11 +8,12 @@
 //! Responsibilities of a shim:
 //! - Load the action file exactly as written (no modification)
 //! - Call the correct HubSpot entrypoint
-//! - Stream all action logs to STDERR (so they show in the terminal)
-//! - Emit ONE clean JSON object to STDOUT at the very end
+//! - Write the result as ONE JSON object to a file in the run's own temporary
+//!   folder, before the process ends
 //!
-//! Keeping STDOUT clean is critical so the Rust side can safely parse
-//! the final result for assertions, snapshots, and flaky detection.
+//! Everything written to STDOUT and STDERR is a log, including by child
+//! processes and native libraries, so nothing that is printed can affect the
+//! result. Shims send the action's own output to STDERR to keep it in order.
 
 use serde_json::{json, Value};
 use std::process::ExitStatus;
@@ -64,7 +65,7 @@ pub fn action_failure(output: &Value) -> Option<String> {
 /// Node.js shim (ESM-compatible).
 ///
 /// Usage (internal):
-/// node hs_node_runner.mjs <actionFile> <event.json>
+/// node hs_node_runner.mjs <actionFile> <event.json> <result.json>
 ///
 /// Expected action shape:
 /// exports.main = async (event, callback) => { ... }
@@ -75,13 +76,21 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { format } from "node:util";
 
-// STDOUT is reserved for the final JSON result. Anything the action writes
-// there directly (console.dir, process.stdout.write) is sent to STDERR instead.
-const writeResult = process.stdout.write.bind(process.stdout);
-process.stdout.write = process.stderr.write.bind(process.stderr);
+// Use one stream for everything the action writes, so that it stays in order
+const writeLog = process.stderr.write.bind(process.stderr);
+process.stdout.write = writeLog;
 
 // Arguments passed by the Rust runner
-const [, , actionFile, eventPath] = process.argv;
+const [, , actionFile, eventPath, resultArg] = process.argv;
+if (!resultArg) {
+  throw new Error("Usage: node hs_node_runner.mjs <actionFile> <event.json> <result.json>");
+}
+
+// Prepared before the action can change the current folder or replace `fs`
+// functions. Synchronous, so that it also works while the process is exiting.
+const resultPath = path.resolve(resultArg);
+const { writeFileSync } = fs;
+const writeResult = (json) => writeFileSync(resultPath, json);
 
 let finished = false;
 
@@ -100,10 +109,6 @@ function fatal(message, error = null) {
     }
   }));
   process.exit(1);
-}
-
-if (!actionFile || !eventPath) {
-  fatal("Usage: node hs_node_runner.mjs <actionFile> <event.json>");
 }
 
 let event;
@@ -162,23 +167,23 @@ const callback = (payload) => { callbackPayload = payload; calledBack(); };
 process.on("uncaughtException", (e) => {
   console.error(e);
   finish(false, actionError(e));
-  // Exit once the result is flushed. The exit code fails a run that had
+  // Exit once the logs are flushed. The exit code fails a run that had
   // already reported success.
-  writeResult("", () => process.exit(1));
+  writeLog("", () => process.exit(1));
 });
 
 // Unlike process.exit(), running out of work fires "beforeExit" first
 let ranOutOfWork = false;
 process.once("beforeExit", () => { ranOutOfWork = true; });
 
-// Node is exiting without a result. Only synchronous writes work here.
+// Node is exiting without a result
 process.on("exit", () => {
   if (finished) return;
   finished = true;
   const message = ranOutOfWork
     ? "main() never finished: it is waiting for a promise that never resolves"
     : "Action called process.exit()";
-  fs.writeSync(1, JSON.stringify({
+  writeResult(JSON.stringify({
     ok: false,
     language: "node",
     callback: callbackPayload,
@@ -231,7 +236,7 @@ try {
 /// Python shim.
 ///
 /// Usage (internal):
-/// python hs_python_runner.py <actionFile.py> <event.json>
+/// python hs_python_runner.py <actionFile.py> <event.json> <result.json>
 ///
 /// Expected action shape:
 /// def main(event): ...
@@ -241,21 +246,31 @@ pub fn python_shim() -> &'static str {
 # Runtime shim for executing HubSpot Custom Code Actions (Python).
 #
 # Contract:
-# - User code may print/log freely
-# - ALL user output is redirected to STDERR
-# - STDOUT emits EXACTLY ONE JSON object at the end
-# - Any deviation is a hard error
+# - User code may print/log freely: STDOUT and STDERR are both logs
+# - The result file receives EXACTLY ONE JSON object at the end
 
 import importlib.util
 import json
+import os
 import sys
 import traceback
-from contextlib import redirect_stdout
-from io import StringIO
+
+MODULE_NAME = "hs_action_module"
+SHIM_PID = os.getpid()
+# Tells worker processes which action to import. They can't rely on sys.argv,
+# which the action may change.
+ACTION_PATH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "action_path")
+
+
+def write_result(text):
+    # A process that the action forked can also get here
+    if os.getpid() == SHIM_PID:
+        with open(result_path, "w", encoding="utf-8") as f:
+            f.write(text)
 
 
 def fatal(message, stack=None):
-    sys.stdout.write(
+    write_result(
         json.dumps(
             {
                 "ok": False,
@@ -274,27 +289,35 @@ def fatal(message, stack=None):
 
 
 def import_python_file(file_path: str):
-    spec = importlib.util.spec_from_file_location("hs_action_module", file_path)
+    spec = importlib.util.spec_from_file_location(MODULE_NAME, file_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to import file: {file_path}")
 
     module = importlib.util.module_from_spec(spec)
+    # As a normal import does. Dataclasses and pickle look the module up here.
+    sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
 
 
-def emit_log(line: str):
-    print("__HSE_LOG__", line, file=sys.stderr)
+class ActionFinder:
+    """Lets a worker process import the action, once it receives something from it."""
+
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name != MODULE_NAME:
+            return None
+        with open(ACTION_PATH_FILE, "rb") as f:
+            return importlib.util.spec_from_file_location(name, os.fsdecode(f.read()))
 
 
-def emit_err(line: str):
-    print("__HSE_ERR__", line, file=sys.stderr)
+def set_up_logs():
+    # Show each line right away, and keep non-ASCII logs intact on Windows
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
 
-
-def flush_logs(buffer):
-    for line in buffer.getvalue().splitlines():
-        if line.strip():
-            emit_log(line)
+    # Use one stream for everything the action writes, so that it stays in order
+    sys.stdout = sys.stderr
 
 
 def rss_kb():
@@ -307,14 +330,20 @@ def rss_kb():
 
 
 def main():
-    # Keep non-ASCII logs intact when STDERR is a pipe on Windows
-    sys.stderr.reconfigure(encoding="utf-8")
+    global result_path
 
-    if len(sys.argv) < 3:
-        fatal("Usage: python hs_python_runner.py <actionFile.py> <event.json>")
+    if len(sys.argv) < 4:
+        sys.exit("Usage: python hs_python_runner.py <actionFile.py> <event.json> <result.json>")
 
     action_file = sys.argv[1]
     event_path = sys.argv[2]
+    # Resolved before the action can change the current folder
+    result_path = os.path.abspath(sys.argv[3])
+
+    set_up_logs()
+
+    with open(ACTION_PATH_FILE, "wb") as f:
+        f.write(os.fsencode(os.path.abspath(action_file)))
 
     # Load event
     try:
@@ -323,15 +352,10 @@ def main():
     except Exception:
         fatal("Failed to read or parse event.json", traceback.format_exc())
 
-    # Capture ALL stdout produced by user code, including at import time
-    stdout_buffer = StringIO()
-
     # Import action module
     try:
-        with redirect_stdout(stdout_buffer):
-            module = import_python_file(action_file)
+        module = import_python_file(action_file)
     except (Exception, SystemExit) as e:
-        flush_logs(stdout_buffer)
         reason = "it called sys.exit()" if isinstance(e, SystemExit) else e
         fatal(f"Failed to load action file: {reason}", traceback.format_exc())
 
@@ -344,8 +368,7 @@ def main():
     error = None
 
     try:
-        with redirect_stdout(stdout_buffer):
-            result = module.main(event)
+        result = module.main(event)
     except SystemExit:
         ok = False
         error = {"type": "action", "message": "Action called sys.exit()", "stack": None}
@@ -357,14 +380,11 @@ def main():
             "stack": traceback.format_exc(),
         }
 
-    # Flush captured stdout as structured logs
-    flush_logs(stdout_buffer)
-
     # Extract outputFields from result if present
     if isinstance(result, dict):
         output_fields = result.get("outputFields")
 
-    # Emit final JSON — MUST be the only STDOUT output
+    # NaN and infinity are not valid JSON, but Python allows them by default
     try:
         text = json.dumps(
             {
@@ -374,15 +394,20 @@ def main():
                 "outputFields": output_fields,
                 "error": error,
                 "rssKb": rss_kb(),
-            }
+            },
+            allow_nan=False,
         )
     except (TypeError, ValueError) as e:
         fatal(f"Output is not valid JSON: {e}", traceback.format_exc())
-    sys.stdout.write(text)
+    write_result(text)
 
 
 if __name__ == "__main__":
     main()
+elif __name__ == "__mp_main__":
+    # A worker that multiprocessing started in a new interpreter
+    set_up_logs()
+    sys.meta_path.append(ActionFinder)
 
 "#
 }

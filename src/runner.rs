@@ -5,7 +5,7 @@ use crate::cicd;
 use crate::cli::{Cli, Command};
 use crate::config::{Assertion, Budgets, Config, Mode, OutputMode};
 use crate::engine;
-use crate::engine::execute::{for_each_line, spawn_action};
+use crate::engine::execute::{for_each_log_line, read_result, spawn_action};
 use crate::metrics::{InvocationMetrics, MemoryTracker};
 use crate::promote;
 use crate::shim::{action_failure, fail_if_crashed, strip_log_prefix, take_reported_rss_kb};
@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use tokio::process::ChildStderr;
+use tokio::process::{ChildStderr, ChildStdout};
 
 #[derive(Debug)]
 pub(crate) struct ExecSummary {
@@ -596,14 +596,15 @@ async fn invoke_once(
         command.spawn()
     })?;
 
+    let stdout = child.stdout.take().context("Failed to capture stdout")?;
     let stderr = child.stderr.take().context("Failed to capture stderr")?;
-    let logs = tokio::spawn(forward_logs(stderr));
+    let logs = tokio::spawn(forward_logs(stdout, stderr));
 
     let pid = child.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
 
-    let output = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .await
         .context("Failed while waiting for action to complete")?;
 
@@ -611,11 +612,9 @@ async fn invoke_once(
     let max_rss_kb = mem.stop_and_take();
     let _ = logs.await;
 
-    let stdout = String::from_utf8(output.stdout).context("stdout not valid UTF-8")?;
-    let mut parsed: Value = serde_json::from_str(stdout.trim())
-        .with_context(|| format!("Action ended without a result ({})", output.status))?;
+    let mut parsed = read_result(tmp.path(), status);
     let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
-    fail_if_crashed(&mut parsed, output.status);
+    fail_if_crashed(&mut parsed, status);
 
     Ok((
         parsed,
@@ -627,8 +626,9 @@ async fn invoke_once(
 }
 
 /// Stream action logs to the terminal as they arrive, without internal tags.
-async fn forward_logs(stderr: ChildStderr) {
-    let _ = for_each_line(stderr, |line| eprintln!("{}", strip_log_prefix(line))).await;
+async fn forward_logs(stdout: ChildStdout, stderr: ChildStderr) {
+    let show = |line: &str| eprintln!("{}", strip_log_prefix(line));
+    let _ = for_each_log_line(stdout, stderr, show).await;
 }
 
 /* ---------------- utilities ---------------- */

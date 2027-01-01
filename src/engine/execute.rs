@@ -1,11 +1,12 @@
 use anyhow::{bail, Context, Result};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::io::{self, ErrorKind};
 use std::path::Path;
-use std::process::Stdio;
+use std::process::{ExitStatus, Stdio};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::tempdir;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 use tokio::process::Command as TokioCommand;
 
 use crate::config::Config;
@@ -20,6 +21,9 @@ use crate::shim::{
     take_reported_rss_kb, ERR_PREFIX,
 };
 use crate::util::canonical_path;
+
+/// Where the shim writes the result, in the run's own temporary folder.
+const RESULT_FILE: &str = "result.json";
 
 /* ============================================================
    Public entrypoint
@@ -126,23 +130,20 @@ async fn invoke_once(
     let pid = process.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
 
-    let mut stdout = process.take_stdout().context("Failed to capture stdout")?;
+    let stdout = process.take_stdout().context("Failed to capture stdout")?;
     let stderr = process.take_stderr().context("Failed to capture stderr")?;
 
-    // Drain both streams fully: stdout can close while logs are still buffered.
-    let mut result = Vec::new();
-    tokio::try_join!(
-        stdout.read_to_end(&mut result),
-        for_each_line(stderr, |line| sink.emit(log_event(execution_id, line))),
-    )
+    for_each_log_line(stdout, stderr, |line| {
+        sink.emit(log_event(execution_id, line))
+    })
+    .await
     .context("Failed to read the action's output")?;
 
     let status = process.wait().await?;
     let duration_ms = start.elapsed().as_millis();
     let max_rss_kb = mem.stop_and_take();
 
-    let mut parsed: Value = serde_json::from_slice(&result)
-        .with_context(|| format!("Action ended without a result ({status})"))?;
+    let mut parsed = read_result(tmp.path(), status);
     let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
     fail_if_crashed(&mut parsed, status);
 
@@ -155,11 +156,22 @@ async fn invoke_once(
     ))
 }
 
-/// Pass on each line as it arrives, replacing bytes that aren't valid UTF-8.
-pub(crate) async fn for_each_line(
-    stream: impl AsyncRead + Unpin,
-    mut handle: impl FnMut(&str),
+/// Pass on each line of an action's output as it arrives, until the action and
+/// every process that shares its output have closed both streams.
+pub(crate) async fn for_each_log_line(
+    stdout: impl AsyncRead + Unpin,
+    stderr: impl AsyncRead + Unpin,
+    handle: impl FnMut(&str),
 ) -> io::Result<()> {
+    let handle = Mutex::new(handle);
+    let handle = |line: &str| (*handle.lock().unwrap())(line);
+
+    tokio::try_join!(for_each_line(stdout, handle), for_each_line(stderr, handle))?;
+    Ok(())
+}
+
+/// Bytes that aren't valid UTF-8 are replaced.
+async fn for_each_line(stream: impl AsyncRead + Unpin, handle: impl Fn(&str)) -> io::Result<()> {
     let mut reader = BufReader::new(stream);
     let mut buf = Vec::new();
 
@@ -172,8 +184,8 @@ pub(crate) async fn for_each_line(
 
 /// Start the shim for an action, with stdout and stderr captured.
 ///
-/// `workdir` receives the event and shim files and must outlive the process.
-/// `start` starts the finished command.
+/// `workdir` receives the event, shim and result files. Each run needs its own,
+/// which must outlive the process. `start` starts the finished command.
 pub(crate) fn spawn_action<P>(
     cfg: &Config,
     action_file: &Path,
@@ -206,6 +218,7 @@ pub(crate) fn spawn_action<P>(
             .arg(&shim_path)
             .arg(action_file)
             .arg(&event_path)
+            .arg(workdir.join(RESULT_FILE))
             .envs(&cfg.env)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -219,6 +232,21 @@ pub(crate) fn spawn_action<P>(
     };
 
     started.with_context(|| format!("Failed to start '{runtime}'. Is it installed and on PATH?"))
+}
+
+/// The result written by the shim, or a failed one if the action ended first.
+pub(crate) fn read_result(workdir: &Path, status: ExitStatus) -> Value {
+    let message = match std::fs::read(workdir.join(RESULT_FILE)) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(result) => return result,
+            Err(e) => format!("Output is not valid JSON: {e}"),
+        },
+        Err(_) => format!("Action ended without a result ({status}). See its logs"),
+    };
+    json!({
+        "ok": false,
+        "error": { "type": "runtime", "message": message, "stack": null }
+    })
 }
 
 /* ============================================================

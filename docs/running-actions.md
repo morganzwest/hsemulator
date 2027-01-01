@@ -90,7 +90,7 @@ Formatted for reading, that line looks like this:
 ## What happens in a run
 
 1. The fixture is passed to `main` in a new Node or Python process.
-2. The action's logs are shown. Python's `print` output appears once `main` ends.
+2. The action's logs are shown as they arrive, including anything printed by programs it starts.
 3. The result is checked in this order: the action succeeded, [assertions](assertions.md), [budgets](budgets.md), then the [snapshot](snapshots.md).
 
 Every kind of check is applied, so one run can report several failures.
@@ -110,7 +110,8 @@ A run fails if the action:
 - calls `process.exit()` or `sys.exit()` before it has returned a result
 - can't be loaded, for example because of a syntax error or a missing package
 - waits for a promise that never resolves
-- returns something that isn't valid JSON
+- returns something that isn't valid JSON, including `NaN` or infinity from Python
+- ends before it has returned a result, such as when it crashes or runs out of memory
 
 ## Exit codes
 

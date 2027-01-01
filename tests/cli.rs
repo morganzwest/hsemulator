@@ -4,8 +4,10 @@
 
 use serde_json::Value;
 use std::fs;
+use std::io::{ErrorKind, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
 use tempfile::{tempdir, TempDir};
@@ -391,5 +393,151 @@ fn watch_survives_editors_that_replace_files_and_invalid_saves() {
         steps.iter().all(|(_, ok)| *ok),
         "{steps:?}\n{}",
         fs::read_to_string(&log).unwrap()
+    );
+}
+
+/// A running `hsemulate runtime`, stopped when dropped.
+struct Server {
+    child: Child,
+    address: String,
+    _dir: TempDir,
+}
+
+impl Server {
+    fn spawn(key: Option<&str>) -> Self {
+        let dir = tempdir().unwrap();
+        let port = TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .unwrap()
+            .port();
+        let address = format!("127.0.0.1:{port}");
+
+        let mut command = Command::new(env!("CARGO_BIN_EXE_hsemulate"));
+        command
+            .args(["runtime", "--listen", &address])
+            .current_dir(dir.path())
+            .env_remove("HSEMULATE_API_KEY")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        if let Some(key) = key {
+            command.env("HSEMULATE_API_KEY", key);
+        }
+
+        Server {
+            child: command.spawn().expect("binary runs"),
+            address,
+            _dir: dir,
+        }
+    }
+
+    fn start(key: &str) -> Self {
+        let server = Self::spawn(Some(key));
+        let ready = (0..100).any(|_| {
+            sleep(Duration::from_millis(100));
+            TcpStream::connect(&server.address).is_ok()
+        });
+        assert!(ready, "server didn't start");
+        server
+    }
+
+    /// Sends raw bytes and returns everything received until the server closes the connection.
+    fn send(&self, request: &[u8]) -> Vec<u8> {
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        stream.write_all(request).unwrap();
+
+        let mut reply = Vec::new();
+        if let Err(e) = stream.read_to_end(&mut reply) {
+            assert!(
+                matches!(
+                    e.kind(),
+                    ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+                ),
+                "{e}: {reply:?}"
+            );
+        }
+        reply
+    }
+
+    fn post(&self, path: &str, authorization: Option<&str>, body: &str) -> String {
+        let authorization = authorization
+            .map(|value| format!("Authorization: {value}\r\n"))
+            .unwrap_or_default();
+        let request = format!(
+            "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n{authorization}\
+             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            self.address,
+            body.len()
+        );
+        String::from_utf8(self.send(request.as_bytes())).unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn runtime_needs_a_key_to_start() {
+    for key in [None, Some(""), Some("  ")] {
+        let mut server = Server::spawn(key);
+        let status = (0..100).find_map(|_| {
+            sleep(Duration::from_millis(100));
+            server.child.try_wait().unwrap()
+        });
+        let status = status.unwrap_or_else(|| panic!("server started with key {key:?}"));
+        assert_eq!(status.code(), Some(1), "{key:?}");
+
+        let mut error = String::new();
+        let stderr = server.child.stderr.as_mut().unwrap();
+        stderr.read_to_string(&mut error).unwrap();
+        assert!(error.contains("HSEMULATE_API_KEY"), "{key:?}: {error}");
+    }
+}
+
+#[test]
+fn runtime_checks_the_key_on_every_protected_endpoint() {
+    let server = Server::start("test-key");
+    let body = r#"{
+        "mode": "validate",
+        "config": {
+            "version": 1,
+            "action": { "language": "js", "entry": "a.js", "source": "1" },
+            "fixtures": [{ "name": "f.json", "source": "{}" }]
+        }
+    }"#;
+
+    for path in ["/execute", "/validate", "/promote"] {
+        for authorization in [None, Some("Bearer"), Some("Bearer "), Some("Bearer wrong")] {
+            let reply = server.post(path, authorization, body);
+            assert!(
+                reply.starts_with("HTTP/1.1 401"),
+                "{path} {authorization:?}: {reply}"
+            );
+        }
+    }
+
+    let reply = server.post("/execute", Some("Bearer test-key"), body);
+    assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+}
+
+#[test]
+fn runtime_accepts_http1_only() {
+    let server = Server::start("test-key");
+
+    let reply =
+        server.send(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    assert!(reply.starts_with(b"HTTP/1.1 200"), "{reply:?}");
+
+    // The HTTP/2 preface and an empty SETTINGS frame, which an HTTP/2 server would answer
+    let reply = server.send(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0");
+    assert!(
+        reply.is_empty() || reply.starts_with(b"HTTP/1.1 4"),
+        "{reply:?}"
     );
 }

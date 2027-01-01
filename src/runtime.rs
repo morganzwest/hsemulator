@@ -1,7 +1,7 @@
 use crate::engine::events::ExecutionEvent;
 use crate::promote::promote_inline;
 use crate::{
-    auth::api_key_auth,
+    auth::{api_key_auth, ApiKey},
     config::Config,
     engine::{
         run::{run_execution, run_inline_execution},
@@ -23,6 +23,11 @@ use axum::{
 };
 
 use axum::extract::DefaultBodyLimit;
+use hyper_util::{
+    rt::{TokioExecutor, TokioIo},
+    server::conn::auto::Builder,
+    service::TowerToHyperService,
+};
 use serde::{Deserialize, Serialize};
 use std::{net::SocketAddr, time::Duration};
 use tokio::net::TcpListener;
@@ -35,6 +40,8 @@ use tracing::Span;
 /* ---------------- server ---------------- */
 
 pub async fn serve(addr: &str) -> anyhow::Result<()> {
+    let api_key = ApiKey::from_env()?;
+
     /*
     FIX: configure CORS properly from Config
     */
@@ -47,7 +54,7 @@ pub async fn serve(addr: &str) -> anyhow::Result<()> {
         .route("/execute", post(execute))
         .route("/validate", post(validate))
         .route("/promote", post(promote))
-        .layer(middleware::from_fn(api_key_auth));
+        .layer(middleware::from_fn_with_state(api_key, api_key_auth));
 
     let app = Router::new()
         .route("/health", get(health))
@@ -77,8 +84,35 @@ pub async fn serve(addr: &str) -> anyhow::Result<()> {
 
     tracing::info!("hsemulate runtime listening on http://{}", socket);
 
-    axum::serve(listener, app).await?;
-    Ok(())
+    serve_http1(listener, app).await
+}
+
+/// Like `axum::serve`, which can't be limited to HTTP/1.1.
+async fn serve_http1(listener: TcpListener, app: Router) -> anyhow::Result<()> {
+    let service = TowerToHyperService::new(app);
+
+    loop {
+        let stream = match listener.accept().await {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                // Usually temporary, such as too many open files
+                tracing::error!("accept error: {e}");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+
+        let service = service.clone();
+        tokio::spawn(async move {
+            let result = Builder::new(TokioExecutor::new())
+                .http1_only()
+                .serve_connection(TokioIo::new(stream), service)
+                .await;
+            if let Err(e) = result {
+                tracing::debug!("connection error: {e}");
+            }
+        });
+    }
 }
 
 /* ---------------- request models ---------------- */

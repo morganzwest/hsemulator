@@ -53,6 +53,46 @@ fn project_with_action(language: &str, source: &str) -> TempDir {
     dir
 }
 
+/// Saves a file again as "UTF-8 with BOM", as some Windows tools do.
+fn add_byte_order_mark(path: &Path) {
+    let text = fs::read_to_string(path).unwrap();
+    fs::write(path, format!("\u{feff}{text}")).unwrap();
+}
+
+#[test]
+fn files_with_a_byte_order_mark_work_and_do_not_count_as_changed() {
+    for (language, action) in [("js", "action.js"), ("python", "action.py")] {
+        let dir = project(language);
+        let tested_sources = || {
+            let out = hsemulate(dir.path(), &["test"]);
+            assert!(out.status.success(), "{language}: {}", terminal(&out));
+            let last = fs::read_to_string(dir.path().join(".hsemulator/last-test.json")).unwrap();
+            let last: Value = serde_json::from_str(&last).unwrap();
+            last["tested_sources"].clone()
+        };
+        let before = tested_sources();
+
+        for file in [
+            "config.yaml",
+            "fixtures/event.json",
+            "assertions.json",
+            "snapshots/action.event.snapshot.json",
+            &format!("actions/{action}"),
+        ] {
+            add_byte_order_mark(&dir.path().join(file));
+        }
+
+        assert_eq!(tested_sources(), before, "{language}");
+        for args in [
+            &["validate"][..],
+            &["run", "--assert", "assertions.json"][..],
+        ] {
+            let out = hsemulate(dir.path(), args);
+            assert!(out.status.success(), "{language}: {}", terminal(&out));
+        }
+    }
+}
+
 #[test]
 fn scaffolded_projects_run_and_test_cleanly() {
     for language in ["js", "python"] {
@@ -1110,7 +1150,11 @@ mod promotion {
     }
 
     fn promotable_project() -> TempDir {
-        let dir = project_with_action("js", SOURCE);
+        promotable_project_with_action("js", SOURCE)
+    }
+
+    fn promotable_project_with_action(language: &str, source: &str) -> TempDir {
+        let dir = project_with_action(language, source);
         fs::create_dir_all(dir.path().join(".hsemulator")).unwrap();
         fs::write(
             dir.path().join(".hsemulator/cicd.yaml"),
@@ -1180,6 +1224,68 @@ mod promotion {
         let (ok, reply) = promote_over_http(&server, json!({ "force": true }));
         assert!(ok, "{reply}");
         hubspot.assert_only_the_code_changed();
+    }
+
+    #[test]
+    fn promoted_python_has_no_byte_order_mark() {
+        let hubspot = HubSpot::start();
+        let source = "def main(event):\n    return {'outputFields': {}}";
+        let dir = promotable_project_with_action("python", source);
+        for file in ["actions/action.py", ".hsemulator/cicd.yaml"] {
+            add_byte_order_mark(&dir.path().join(file));
+        }
+        promote(&dir, &hubspot);
+
+        let code = hubspot.code();
+        let (marker, promoted) = code.split_once('\n').unwrap();
+        assert!(marker.starts_with("# hsemulator-sha: "), "{marker}");
+        assert_eq!(promoted, source);
+    }
+
+    /// As 0.4.2 left it: the mark is below the marker, and in the hash.
+    #[test]
+    fn promote_removes_a_byte_order_mark_that_an_earlier_version_promoted() {
+        let hubspot = HubSpot::start();
+        let marker =
+            "// hsemulator-sha: 26554f82f65219d4e80a4f7ae69d5d46d960afa2a767eaff68bee5692b1426cf";
+        let earlier = format!("{marker}\n\u{feff}{SOURCE}");
+        hubspot.state().edit(&earlier);
+
+        let dir = promotable_project();
+        save_and_test(&dir, &format!("\u{feff}{SOURCE}"));
+        for expected in ["Updating action", "already up to date"] {
+            let out = try_promote(&dir, &hubspot, &[]);
+            assert!(out.status.success(), "{}", terminal(&out));
+            assert!(stderr(&out).contains(expected), "{}", stderr(&out));
+        }
+        assert_eq!(hubspot.state().updates.len(), 1);
+        assert!(hubspot.code().ends_with(&format!("\n{SOURCE}")));
+
+        // An edit to that code is still found
+        let edited = earlier.replace("success: true", "success: 'urgent fix'");
+        hubspot.state().edit(&edited);
+        let out = try_promote(&dir, &hubspot, &[]);
+        assert!(!out.status.success(), "{}", terminal(&out));
+        assert!(
+            stderr(&out).contains("edited in HubSpot"),
+            "{}",
+            stderr(&out)
+        );
+        assert_eq!(hubspot.code(), edited);
+    }
+
+    #[test]
+    fn runtime_promote_removes_a_byte_order_mark() {
+        let hubspot = HubSpot::start();
+        let server = Server::start("test-key", Some(&hubspot.url));
+        let options = json!({ "force": true, "source_code": format!("\u{feff}{SOURCE}") });
+        let (ok, reply) = promote_over_http(&server, options);
+        assert!(ok, "{reply}");
+        hubspot.assert_only_the_code_changed();
+
+        let (ok, reply) = promote_over_http(&server, json!({}));
+        assert!(ok, "{reply}");
+        assert_eq!(reply["status"], "noop");
     }
 
     #[test]

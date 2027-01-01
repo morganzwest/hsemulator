@@ -18,6 +18,7 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - An action that crashes or ends before returning a result counts as a failed run, so its logs are kept and later fixtures still run. `hsemulate run` used to stop, and the HTTP runtime answered `400` without the logs. It now answers `200` with `"ok": false`.
 - HTTP runtime: when a client disconnects, the action is stopped, along with the processes it started. They used to keep running. Stopping the server with `Ctrl+C` or a termination signal on Linux and macOS stops them too.
 - HTTP runtime: a log line that isn't valid UTF-8 no longer makes the request fail. The invalid bytes are replaced, as in `hsemulate run`.
+- Files saved as "UTF-8 with BOM", as some Windows tools do, now work. JSON and YAML files with a byte order mark were refused, and a promoted Python action with one failed in HubSpot, although its tests passed. Promoting again repairs it. **If your action file has a byte order mark, run `hsemulate test` once more before you promote.**
 
 ### Changed
 

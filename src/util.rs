@@ -21,13 +21,22 @@ pub fn resolve_dir_relative_to_config(config_path: &Path, rel_dir: &str) -> Resu
     Ok(base.join(rel_dir))
 }
 
-/// Read a UTF-8 file into a String with a clear error message.
+/// The byte order mark that some Windows tools put at the start of UTF-8 files.
+pub const BYTE_ORDER_MARK: char = '\u{feff}';
+
+/// Remove a byte order mark from the start of a text.
+pub fn strip_byte_order_mark(text: &str) -> &str {
+    text.strip_prefix(BYTE_ORDER_MARK).unwrap_or(text)
+}
+
+/// Read a UTF-8 file into a String with a clear error message, without its
+/// byte order mark.
 ///
-/// This is mainly used for:
-/// - fixture JSON
-/// - assertion JSON
+/// Use this for every file that the user may have written.
 pub fn read_to_string(path: &Path) -> Result<String> {
-    std::fs::read_to_string(path).with_context(|| format!("Failed to read file {:?}", path))
+    let text =
+        std::fs::read_to_string(path).with_context(|| format!("Failed to read file {:?}", path))?;
+    Ok(strip_byte_order_mark(&text).to_owned())
 }
 
 /// Canonicalise a path without the Windows `\\?\` prefix.
@@ -105,6 +114,23 @@ mod tests {
 
         let long = format!(r"\\?\C:\{}", "x".repeat(300));
         assert_eq!(strip(&long), PathBuf::from(&long));
+    }
+
+    #[test]
+    fn files_are_read_without_their_byte_order_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("event.json");
+
+        // Only the one at the start is a byte order mark
+        for (content, expected) in [
+            ("\u{feff}{}\n", "{}\n"),
+            ("{}\n", "{}\n"),
+            ("{}\u{feff}", "{}\u{feff}"),
+            ("\u{feff}", ""),
+        ] {
+            std::fs::write(&path, content).unwrap();
+            assert_eq!(read_to_string(&path).unwrap(), expected, "{content:?}");
+        }
     }
 
     #[test]

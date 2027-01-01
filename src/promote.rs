@@ -1,7 +1,7 @@
 // src/promote.rs
 
 use crate::config::Config;
-use crate::util::read_to_string;
+use crate::util::{read_to_string, strip_byte_order_mark, BYTE_ORDER_MARK};
 
 use crate::types::PromoteSelector;
 use anyhow::{bail, Context, Result};
@@ -94,7 +94,7 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     })?;
 
     // 5) Build hash + inject marker comment
-    let canonical_source = strip_hash_marker(&action_code);
+    let canonical_source = canonical_source(&action_code);
     let hash = source_hash(&action_code);
     let marker = language.hash_marker(&hash);
     let promoted_source = format!("{marker}\n{canonical_source}");
@@ -320,8 +320,7 @@ struct CicdHubSpot {
 /* ---------------- file loading ---------------- */
 
 fn load_cicd_config(path: &Path) -> Result<CicdConfig> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read cicd config at {:?}", path))?;
+    let raw = read_to_string(path)?;
     let cfg: CicdConfig = serde_yaml::from_str(&raw).context("Failed to parse cicd.yaml")?;
     Ok(cfg)
 }
@@ -667,9 +666,19 @@ fn build_updated_flow_payload(
 
 /* ---------------- hashing marker ---------------- */
 
-/// Hash of an action's source, ignoring any marker from an earlier promotion.
+/// The code to promote: without a marker from an earlier promotion, and without
+/// a byte order mark, which Python only accepts at the very start of a file.
+///
+/// Code copied from HubSpot can have one after the marker, because 0.4.2 and
+/// earlier promoted it.
+fn canonical_source(source: &str) -> String {
+    let code = strip_hash_marker(strip_byte_order_mark(source));
+    strip_byte_order_mark(&code).to_owned()
+}
+
+/// Hash of the code to promote.
 pub(crate) fn source_hash(source: &str) -> String {
-    sha256_hex(strip_hash_marker(source).as_bytes())
+    sha256_hex(canonical_source(source).as_bytes())
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
@@ -756,8 +765,18 @@ fn has_code(deployed: &str, hash: &str) -> bool {
 
 /// Whether promoting would lose an edit made in HubSpot since the last promotion.
 /// An edit that is also in the local code isn't lost.
+///
+/// Adding or removing a byte order mark isn't an edit. 0.4.2 and earlier could
+/// promote one and include it in the hash, so try the code with and without it.
 fn edited_in_hubspot(deployed: &str, promoted_hash: &str, local_hash: &str) -> bool {
-    !has_code(deployed, promoted_hash) && !has_code(deployed, local_hash)
+    let (marker, code) = deployed.split_once('\n').unwrap_or((deployed, ""));
+    let code = strip_byte_order_mark(code);
+    let without_mark = format!("{marker}\n{code}");
+    let with_mark = format!("{marker}\n{BYTE_ORDER_MARK}{code}");
+
+    ![without_mark, with_mark]
+        .iter()
+        .any(|code| has_code(code, promoted_hash) || has_code(code, local_hash))
 }
 
 fn extract_hash_marker(source: &str) -> Option<String> {
@@ -797,7 +816,7 @@ pub async fn promote_inline(
     let headers = hubspot_headers(token)?;
 
     // Canonicalize + hash
-    let canonical = strip_hash_marker(source_code);
+    let canonical = canonical_source(source_code);
     let hash = source_hash(source_code);
 
     // Fetch workflow
@@ -1045,6 +1064,50 @@ mod tests {
             &promoted,
             &source_hash("const a = 3;")
         ));
+    }
+
+    #[test]
+    fn a_byte_order_mark_is_not_promoted_or_hashed() {
+        let code = "import os\n\ndef main(event):\n    return {}";
+        for source in [
+            format!("\u{feff}{code}\n"),
+            format!("# hsemulator-sha: abc\n\u{feff}{code}\n"),
+            format!("\u{feff}# hsemulator-sha: abc\n{code}\n"),
+            format!("\u{feff}# hsemulator-sha: abc\n\u{feff}{code}\n"),
+        ] {
+            assert_eq!(canonical_source(&source), code, "{source:?}");
+            assert_eq!(source_hash(&source), source_hash(code), "{source:?}");
+        }
+    }
+
+    /// 0.4.2 and earlier kept the mark, and included it in the hash.
+    #[test]
+    fn code_promoted_with_a_byte_order_mark_is_recognised() {
+        // The hash of "\u{feff}const a = 1;", fixed because HubSpot already contains it
+        let promoted = "8965845a022a9878c51f47648f822a45eaf02a49f4c39254a9ead9144b5d2ae1";
+        let marker = format!("// hsemulator-sha: {promoted}");
+        let unedited = format!("{marker}\n\u{feff}const a = 1;");
+        let newer = source_hash("const a = 2;");
+
+        for deployed in [
+            unedited.clone(),
+            format!("{unedited}\r\n\r\n"),
+            // The mark was removed in HubSpot, which repairs a Python action
+            format!("{marker}\nconst a = 1;"),
+        ] {
+            assert!(
+                !edited_in_hubspot(&deployed, promoted, &newer),
+                "{deployed:?}"
+            );
+        }
+
+        for edit in ["\u{feff}const a = 3;", "const a = 3;"] {
+            let deployed = format!("{marker}\n{edit}");
+            assert!(edited_in_hubspot(&deployed, promoted, &newer), "{edit:?}");
+            // Not lost once it is in the local file
+            let local = source_hash("const a = 3;");
+            assert!(!edited_in_hubspot(&deployed, promoted, &local), "{edit:?}");
+        }
     }
 
     #[test]

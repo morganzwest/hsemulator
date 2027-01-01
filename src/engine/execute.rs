@@ -20,7 +20,7 @@ use crate::shim::{
     action_failure, fail_if_crashed, node_shim, python_shim, strip_log_prefix,
     take_reported_rss_kb, ERR_PREFIX,
 };
-use crate::util::canonical_path;
+use crate::util::{canonical_path, read_to_string};
 
 /// Where the shim writes the result, in the run's own temporary folder.
 const RESULT_FILE: &str = "result.json";
@@ -54,11 +54,8 @@ pub async fn execute_action(
     let mut output_fields: Option<serde_json::Map<String, Value>> = None;
 
     for fixture in &cfg.fixtures {
-        let event: Value = serde_json::from_str(
-            &std::fs::read_to_string(fixture)
-                .with_context(|| format!("Failed to read fixture: {}", fixture))?,
-        )
-        .with_context(|| format!("Fixture is not valid JSON: {}", fixture))?;
+        let event: Value = serde_json::from_str(&read_to_string(Path::new(fixture))?)
+            .with_context(|| format!("Fixture is not valid JSON: {}", fixture))?;
 
         let repeat = cfg.repeat.max(1);
 

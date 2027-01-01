@@ -1,7 +1,7 @@
 // src/cicd.rs
 
 use crate::cli::{CicdCommand, CicdInitKind};
-use crate::util::ensure_dir;
+use crate::util::{ensure_dir, read_to_string};
 
 use anyhow::{bail, Context, Result};
 use std::fs;
@@ -39,7 +39,7 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
     let adding_workflow = matches!(kind, Some(CicdInitKind::Action));
     if adding_workflow && Path::new(CICD_CONFIG).exists() {
         eprintln!("{CICD_CONFIG} already exists (skipping)");
-        let existing = fs::read_to_string(CICD_CONFIG).unwrap_or_default();
+        let existing = read_to_string(Path::new(CICD_CONFIG)).unwrap_or_default();
         if only_targets_other_languages(&existing, language) {
             eprintln!("Warning: it has no {language} target. Update `runtime` before promoting.");
         }

@@ -153,7 +153,7 @@ Promoted code starts with a comment that identifies its version:
 
 If the action in HubSpot doesn't have this comment, `promote` stops, because someone else may have written that code.
 
-It also stops if the code below the comment was edited in HubSpot since the last promotion, even if your local file hasn't changed. Different line endings or blank lines at the end don't count. Then either:
+It also stops if the code below the comment was edited in HubSpot since the last promotion, even if your local file hasn't changed. Different line endings, blank lines at the end and a byte order mark at the start don't count. Then either:
 
 - **Keep the edit:** copy the code from HubSpot into your local file, then run `hsemulate test` and `hsemulate promote` again.
 - **Discard the edit:** promote with `--force`.

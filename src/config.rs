@@ -1,8 +1,9 @@
 // src/config.rs
 
+use crate::util::read_to_string;
 use anyhow::{Context, Result};
 use serde::Deserialize;
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 /// Root configuration loaded from `config.yaml`.
 ///
@@ -187,8 +188,7 @@ fn default_repeat() -> u32 {
 impl Config {
     /// Load and parse `config.yaml` from disk.
     pub fn load(path: &Path) -> Result<Self> {
-        let raw = fs::read_to_string(path)
-            .with_context(|| format!("Failed to read config file: {:?}", path))?;
+        let raw = read_to_string(path)?;
 
         let cfg: Config = serde_yaml::from_str(&raw).context("Failed to parse YAML config")?;
 
@@ -283,8 +283,7 @@ impl Config {
                 anyhow::bail!("Fixture file not found: {}", f_trim);
             }
 
-            let raw = std::fs::read_to_string(p)
-                .with_context(|| format!("Failed to read fixture file: {}", f_trim))?;
+            let raw = read_to_string(p)?;
 
             serde_json::from_str::<serde_json::Value>(&raw)
                 .with_context(|| format!("Fixture is not valid JSON: {}", f_trim))?;

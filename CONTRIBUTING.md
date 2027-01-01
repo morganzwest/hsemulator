@@ -29,6 +29,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
+CI also checks `Cargo.lock` against published advisories, on pull requests and once a week. To run it yourself, install [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) and use `cargo deny check advisories`. If an advisory has no fix, add it to `deny.toml` with a reason.
+
 - Add a test for bug fixes and new behaviour. Unit tests sit beside the code, and end-to-end tests are in `tests/cli.rs`.
 - Update `docs/` and the help text in `src/cli.rs` when a command, option or output changes. To preview the docs, run this and open `docs/_build/index.html`:
 

@@ -1,0 +1,15 @@
+# Settings for `cargo deny check advisories`, which CI runs on pull requests and once a week.
+# It compares Cargo.lock with the RustSec advisory database.
+
+[graph]
+all-features = true
+
+[advisories]
+# Also report crates that are only used through another crate
+unmaintained = "all"
+unsound = "all"
+# Known exceptions. Each needs a reason, and should be removed once it no longer applies.
+ignore = [
+    { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained with no fixed version. It comes with serde_yaml, which #43 replaces" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no fixed version. It only writes the time in last-test.json, and #43 replaces it" },
+]

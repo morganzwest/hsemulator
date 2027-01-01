@@ -153,13 +153,18 @@ Promoted code starts with a comment that identifies its version:
 
 If the action in HubSpot doesn't have this comment, `promote` stops, because someone else may have written that code.
 
-```{warning}
-Changes made in HubSpot's editor to an action that was already promoted are **not** detected. The next promotion that changes the action replaces them, so always edit the local file.
-```
+It also stops if the code below the comment was edited in HubSpot since the last promotion, even if your local file hasn't changed. Different line endings or blank lines at the end don't count. Then either:
+
+- **Keep the edit:** copy the code from HubSpot into your local file, then run `hsemulate test` and `hsemulate promote` again.
+- **Discard the edit:** promote with `--force`.
+
+Only the action's code is checked. Edits to the rest of the workflow are kept, because hsemulator sends them back unchanged.
+
+If someone saves the workflow while `promote` is running, their change isn't overwritten: the update names the revision that `promote` read, and HubSpot only accepts the latest one.
 
 ## `--force`
 
-`--force` skips the test gate, including the `safety` limits, and overwrites code hsemulator didn't write. You need it for the first promotion. After that, save it for emergencies.
+`--force` skips the test gate, including the `safety` limits, and overwrites code hsemulator didn't write, including edits made in HubSpot. It prints a warning when it does. You need it for the first promotion. After that, save it for emergencies.
 
 ## Dry run
 
@@ -172,6 +177,7 @@ With `dry_run: true`, `promote` reads the workflow from HubSpot, does every chec
 | `Promotion is test-gated` | Run `hsemulate test` first, in the same folder. |
 | `this version of the action has not been tested` | The code changed. Run `hsemulate test` again. |
 | `does not appear to be managed by hsemulator` | Expected the first time. See [step 5](#5-promote-for-the-first-time). |
+| `The action was edited in HubSpot` | Copy the edit into your local file, or discard it. See [Protection against overwriting](#protection-against-overwriting). |
 | `No CUSTOM_CODE action found` | No action in the workflow uses the secret in `selector.value`. |
 | `matched 2 actions` | Several actions use that secret. Choose a name only one of them uses. |
 | `HubSpot GET flow failed` | Check the token, its scope and `workflow_id`. |

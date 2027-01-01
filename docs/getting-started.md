@@ -116,6 +116,7 @@ Otherwise, install the new version over the old one.
 
 - **`.hsemulator/cicd.yaml`:** delete `runtime: NODE20X` or `runtime: PYTHON39`, and [select a supported version in HubSpot](cicd-promotion.md#3-select-a-supported-version-in-hubspot).
 - **JavaScript actions that use `callback()`:** [return the result](#return-the-result-in-javascript) before you move them to Node.js 24. Then change `callback.outputFields.` to `outputFields.` in your assertions, and delete their snapshots.
+- **Edits made in HubSpot:** `promote` now [stops if the action was edited there](cicd-promotion.md#protection-against-overwriting) since the last promotion, so a deployment that used to replace the edit, or ignore it, can fail.
 
 ### Coming from 0.4.1 or earlier
 

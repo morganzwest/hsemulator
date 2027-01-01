@@ -158,7 +158,8 @@ pub enum Command {
     /// the HUBSPOT_TOKEN environment variable, and a passing `hsemulate test`.
     ///
     /// The first promotion of an action needs --force, because hsemulate won't
-    /// overwrite code it didn't write.
+    /// overwrite code it didn't write. It also stops if the action was edited in
+    /// HubSpot since the last promotion.
     ///
     /// Example:
     ///   hsemulate promote production
@@ -167,7 +168,8 @@ pub enum Command {
         /// Name of a target in .hsemulator/cicd.yaml, such as "production"
         target: String,
 
-        /// Skip the test gate and overwrite code hsemulate didn't write
+        /// Skip the test gate and overwrite code hsemulate didn't write, including
+        /// edits made in HubSpot
         #[arg(long)]
         force: bool,
 

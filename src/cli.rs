@@ -131,7 +131,8 @@ pub enum Command {
     /// Start an HTTP server that runs actions
     ///
     /// Endpoints: /health, /execute, /validate and /promote. All except /health
-    /// need the key set in the HSEMULATE_API_KEY environment variable.
+    /// need the key set in the HSEMULATE_API_KEY environment variable. The
+    /// server doesn't start without one.
     ///
     /// Anyone with the key can run code on this machine, so don't expose the
     /// server to the public internet.

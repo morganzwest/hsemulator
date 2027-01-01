@@ -20,7 +20,9 @@ $env:HSEMULATE_API_KEY = "choose-a-long-random-value"
 hsemulate runtime
 ```
 
-You can also put the key in a `.env` file. The server listens on `127.0.0.1:8080`. To change that, give an IP address and port. Names such as `localhost` don't work here:
+You can also put the key in a `.env` file. The server doesn't start if the key is missing or blank, and reads it only once, so restart the server after changing it.
+
+The server listens on `127.0.0.1:8080`. To change that, give an IP address and port. Names such as `localhost` don't work here:
 
 ```bash
 hsemulate runtime --listen 127.0.0.1:9000
@@ -45,7 +47,7 @@ All except `/health` need your key in a header:
 Authorization: Bearer <HSEMULATE_API_KEY>
 ```
 
-Send JSON with `Content-Type: application/json`, up to 1 MB.
+Send JSON with `Content-Type: application/json`, up to 1 MB. The server accepts HTTP/1.1 only.
 
 ## `POST /execute`
 
@@ -195,7 +197,6 @@ Dry run:
 | `413` | The request is over 1 MB |
 | `415` | `Content-Type` isn't `application/json` |
 | `422` | A required field is missing or has the wrong type |
-| `500` | `HSEMULATE_API_KEY` isn't set on the server |
 
 Most errors are JSON:
 

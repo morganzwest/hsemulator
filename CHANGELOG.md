@@ -15,6 +15,9 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version.
 
 - `--help` is clearer, and shows lists and examples on separate lines.
+- HTTP runtime: **`hsemulate runtime` doesn't start until `HSEMULATE_API_KEY` is set to a value that isn't blank**, and says how to set it. A server without a key used to start and answer `500` to everything except `/health`. Set a key even if you only use `/health`.
+- HTTP runtime: the key is read once, when the server starts.
+- HTTP runtime: the server accepts HTTP/1.1 only. If a proxy or host is set to use HTTP/2 to reach it, switch that to HTTP/1.1.
 
 ## 0.4.2 - 2026-12-26
 

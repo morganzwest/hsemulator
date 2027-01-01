@@ -15,6 +15,14 @@ use std::path::{Path, PathBuf};
 
 const HUBSPOT_BASE_URL: &str = "https://api.hubapi.com";
 
+/// Fields HubSpot returns with a workflow but says to leave out of an update.
+///
+/// An update removes any other field that is missing, so send back everything
+/// else, including fields hsemulator doesn't know about.
+///
+/// <https://developers.hubspot.com/docs/api-reference/automation-automation-v4-v4/guide#update-a-workflow>
+const FIELDS_LEFT_OUT_OF_UPDATES: [&str; 3] = ["createdAt", "updatedAt", "dataSources"];
+
 /// Entry point for `hsemulate promote <target> [--force]`.
 pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result<()> {
     // 1) Load cicd.yaml first
@@ -114,6 +122,20 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     // 7) Locate target action deterministically
     let action_index = find_target_action_index(&flow, &t.selector)?;
 
+    // Before the drift guard, so it also shows when the action is up to date
+    let deployed_runtime = flow["actions"][action_index]["runtime"].as_str();
+    if let Some((runtime, date)) = t
+        .runtime
+        .as_deref()
+        .or(deployed_runtime)
+        .and_then(|r| Some((r, retirement_date(r)?)))
+    {
+        eprintln!(
+            "WARNING: HubSpot doesn't accept changes to {runtime} actions from {date}.\n\
+            Select a newer version for the action in HubSpot, and delete `runtime` from cicd.yaml if it is set."
+        );
+    }
+
     // 8) Drift guard (checksum comment) — fail in non-force if mismatch; warn otherwise
     {
         let existing_source = get_action_source_code(&flow, action_index)?;
@@ -155,18 +177,6 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
     let dry_run = t.deploy.as_ref().and_then(|d| d.dry_run).unwrap_or(false);
 
     let runtime_to_set = t.runtime.clone(); // optional (force mode does not require runtime)
-
-    let deployed_runtime = flow["actions"][action_index]["runtime"].as_str();
-    if let Some((runtime, date)) = runtime_to_set
-        .as_deref()
-        .or(deployed_runtime)
-        .and_then(|r| Some((r, retirement_date(r)?)))
-    {
-        eprintln!(
-            "WARNING: HubSpot doesn't accept changes to {runtime} actions from {date}.\n\
-            Select a newer version for the action in HubSpot, and delete `runtime` from cicd.yaml if it is set."
-        );
-    }
 
     let updated_flow = build_updated_flow_payload(
         &flow,
@@ -417,6 +427,16 @@ fn enforce_last_test(last: &LastTestResult, t: &CicdTarget, hash: &str) -> Resul
 
 /* ---------------- HubSpot HTTP ---------------- */
 
+fn hubspot_flow_url(workflow_id: &str) -> String {
+    // Lets the end-to-end tests stand in for HubSpot. Not in release builds.
+    #[cfg(debug_assertions)]
+    if let Ok(base_url) = std::env::var("HSEMULATE_TEST_HUBSPOT_URL") {
+        return format!("{base_url}/automation/v4/flows/{workflow_id}");
+    }
+
+    format!("{HUBSPOT_BASE_URL}/automation/v4/flows/{workflow_id}")
+}
+
 fn hubspot_headers(token: &str) -> Result<HeaderMap> {
     let mut headers = HeaderMap::new();
 
@@ -435,7 +455,7 @@ async fn hubspot_get_flow(
     headers: &HeaderMap,
     workflow_id: &str,
 ) -> Result<JsonValue> {
-    let url = format!("{}/automation/v4/flows/{}", HUBSPOT_BASE_URL, workflow_id);
+    let url = hubspot_flow_url(workflow_id);
     let resp = client
         .get(url)
         .headers(headers.clone())
@@ -462,7 +482,7 @@ async fn hubspot_put_flow(
     workflow_id: &str,
     payload: &JsonValue,
 ) -> Result<JsonValue> {
-    let url = format!("{}/automation/v4/flows/{}", HUBSPOT_BASE_URL, workflow_id);
+    let url = hubspot_flow_url(workflow_id);
     let resp = client
         .put(url)
         .headers(headers.clone())
@@ -590,84 +610,36 @@ fn build_updated_flow_payload(
     new_source: &str,
     runtime_override: Option<&str>,
 ) -> Result<JsonValue> {
-    // Clone full flow first (we will sanitize afterward)
-    let mut flow_mut = flow.clone();
+    let mut payload = flow.clone();
+    let fields = payload
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Workflow JSON is not an object"))?;
 
-    // Update the action within actions[]
-    {
-        let actions = flow_mut
-            .get_mut("actions")
-            .and_then(|v| v.as_array_mut())
-            .ok_or_else(|| anyhow::anyhow!("Workflow JSON missing 'actions' array"))?;
-
-        let a = actions
-            .get_mut(action_index)
-            .ok_or_else(|| anyhow::anyhow!("Action index {} out of bounds", action_index))?;
-
-        // Replace source code
-        if let Some(obj) = a.as_object_mut() {
-            obj.insert(
-                "sourceCode".to_string(),
-                JsonValue::String(new_source.to_string()),
-            );
-
-            // Only set runtime if specified in cicd.yaml (optional in force mode)
-            if let Some(rt) = runtime_override {
-                obj.insert("runtime".to_string(), JsonValue::String(rt.to_string()));
-            }
-        } else {
-            bail!("Target action is not an object");
+    for key in ["revisionId", "type", "isEnabled"] {
+        if !fields.contains_key(key) {
+            bail!("Workflow JSON missing required field '{}'", key);
         }
     }
-
-    // Now build sanitized payload (revision-safe)
-    let mut payload = serde_json::Map::new();
-
-    // Required fields
-    for key in [
-        "revisionId",
-        "type",
-        "name",
-        "isEnabled",
-        "actions",
-        "startActionId",
-    ] {
-        let v = flow
-            .get(key)
-            .ok_or_else(|| anyhow::anyhow!("Workflow JSON missing required field '{}'", key))?;
-        payload.insert(key.to_string(), v.clone());
+    for key in FIELDS_LEFT_OUT_OF_UPDATES {
+        fields.remove(key);
     }
 
-    // Optional allowlist (same idea as your python example)
-    let optional_fields = [
-        "enrollmentCriteria",
-        "enrollmentSchedule",
-        "goalFilterBranch",
-        "suppressionListIds",
-        "timeWindows",
-        "blockedDates",
-        "unEnrollmentSetting",
-        "customProperties",
-        "canEnrollFromSalesforce",
-        "description",
-    ];
+    let action = fields
+        .get_mut("actions")
+        .and_then(|v| v.as_array_mut())
+        .ok_or_else(|| anyhow::anyhow!("Workflow JSON missing 'actions' array"))?
+        .get_mut(action_index)
+        .ok_or_else(|| anyhow::anyhow!("Action index {} out of bounds", action_index))?
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("Target action is not an object"))?;
 
-    for field in optional_fields {
-        if let Some(v) = flow.get(field) {
-            payload.insert(field.to_string(), v.clone());
-        }
+    action.insert("sourceCode".to_string(), json!(new_source));
+    // Only set runtime if specified (optional in force mode)
+    if let Some(runtime) = runtime_override {
+        action.insert("runtime".to_string(), json!(runtime));
     }
 
-    // BUT: actions must come from mutated flow
-    payload.insert(
-        "actions".to_string(),
-        flow_mut
-            .get("actions")
-            .cloned()
-            .ok_or_else(|| anyhow::anyhow!("Mutated flow missing 'actions'"))?,
-    );
-
-    Ok(JsonValue::Object(payload))
+    Ok(payload)
 }
 
 /* ---------------- hashing marker ---------------- */
@@ -977,12 +949,32 @@ mod tests {
 
     #[test]
     fn payload_updates_only_the_target_and_drops_read_only_fields() {
-        let payload = build_updated_flow_payload(&flow(), 1, "new", None).unwrap();
+        let flow: JsonValue =
+            serde_json::from_str(include_str!("../tests/data/workflow.json")).unwrap();
 
-        assert_eq!(payload["actions"][1]["sourceCode"], "new");
-        assert_eq!(payload["actions"][1]["runtime"], "NODE18X");
-        assert_eq!(payload["actions"][0], flow()["actions"][0]);
-        assert_eq!(payload["revisionId"], "7");
-        assert!(payload.get("createdAt").is_none());
+        for runtime in [None, Some("NODE99X")] {
+            let payload = build_updated_flow_payload(&flow, 1, "new", runtime).unwrap();
+
+            let mut expected = flow.clone();
+            let fields = expected.as_object_mut().unwrap();
+            for key in ["createdAt", "updatedAt", "dataSources"] {
+                assert!(fields.remove(key).is_some(), "{key} isn't in the example");
+            }
+            expected["actions"][1]["sourceCode"] = json!("new");
+            if let Some(runtime) = runtime {
+                expected["actions"][1]["runtime"] = json!(runtime);
+            }
+            assert_eq!(payload, expected);
+        }
+    }
+
+    #[test]
+    fn payload_needs_the_fields_hubspot_requires() {
+        for key in ["revisionId", "type", "isEnabled", "actions"] {
+            let mut incomplete = flow();
+            incomplete.as_object_mut().unwrap().remove(key);
+            let error = build_updated_flow_payload(&incomplete, 1, "new", None).unwrap_err();
+            assert!(error.to_string().contains(key), "{error}");
+        }
     }
 }

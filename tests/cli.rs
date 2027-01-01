@@ -419,7 +419,7 @@ struct Server {
 }
 
 impl Server {
-    fn spawn(key: Option<&str>) -> Self {
+    fn spawn(key: Option<&str>, hubspot_url: Option<&str>) -> Self {
         let dir = tempdir().unwrap();
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
@@ -437,6 +437,9 @@ impl Server {
         if let Some(key) = key {
             command.env("HSEMULATE_API_KEY", key);
         }
+        if let Some(url) = hubspot_url {
+            command.env("HSEMULATE_TEST_HUBSPOT_URL", url);
+        }
 
         Server {
             child: command.spawn().expect("binary runs"),
@@ -445,8 +448,8 @@ impl Server {
         }
     }
 
-    fn start(key: &str) -> Self {
-        let server = Self::spawn(Some(key));
+    fn start(key: &str, hubspot_url: Option<&str>) -> Self {
+        let server = Self::spawn(Some(key), hubspot_url);
         let ready = (0..100).any(|_| {
             sleep(Duration::from_millis(100));
             TcpStream::connect(&server.address).is_ok()
@@ -500,7 +503,7 @@ impl Drop for Server {
 #[test]
 fn runtime_needs_a_key_to_start() {
     for key in [None, Some(""), Some("  ")] {
-        let mut server = Server::spawn(key);
+        let mut server = Server::spawn(key, None);
         let status = (0..100).find_map(|_| {
             sleep(Duration::from_millis(100));
             server.child.try_wait().unwrap()
@@ -517,7 +520,7 @@ fn runtime_needs_a_key_to_start() {
 
 #[test]
 fn runtime_checks_the_key_on_every_protected_endpoint() {
-    let server = Server::start("test-key");
+    let server = Server::start("test-key", None);
     let body = r#"{
         "mode": "validate",
         "config": {
@@ -543,7 +546,7 @@ fn runtime_checks_the_key_on_every_protected_endpoint() {
 
 #[test]
 fn runtime_accepts_http1_only() {
-    let server = Server::start("test-key");
+    let server = Server::start("test-key", None);
 
     let reply =
         server.send(b"GET /health HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
@@ -555,4 +558,168 @@ fn runtime_accepts_http1_only() {
         reply.is_empty() || reply.starts_with(b"HTTP/1.1 4"),
         "{reply:?}"
     );
+}
+
+/// Promotion against a local stand-in for HubSpot. Release builds can't be
+/// pointed at one, so these tests only exist in debug builds.
+#[cfg(debug_assertions)]
+mod promotion {
+    use super::*;
+    use serde_json::json;
+    use std::io::{BufRead, BufReader};
+    use std::sync::{Arc, Mutex};
+
+    const SOURCE: &str = "exports.main = async () => ({ outputFields: { success: true } });";
+
+    /// A full workflow with the documented fields of every workflow type, and
+    /// some made-up `future…` ones.
+    fn workflow() -> Value {
+        serde_json::from_str(include_str!("data/workflow.json")).unwrap()
+    }
+
+    /// Serves one workflow and keeps every update it receives.
+    struct HubSpot {
+        url: String,
+        updates: Arc<Mutex<Vec<Value>>>,
+    }
+
+    impl HubSpot {
+        fn start() -> Self {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let updates = Arc::new(Mutex::new(Vec::new()));
+
+            let received = Arc::clone(&updates);
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    Self::answer(stream.unwrap(), &received);
+                }
+            });
+            HubSpot { url, updates }
+        }
+
+        fn answer(mut stream: TcpStream, updates: &Mutex<Vec<Value>>) {
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request = String::new();
+            reader.read_line(&mut request).unwrap();
+
+            let mut length = 0;
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                let Some((name, value)) = header.split_once(':') else {
+                    break;
+                };
+                if name.eq_ignore_ascii_case("content-length") {
+                    length = value.trim().parse().unwrap();
+                }
+            }
+            let mut body = vec![0; length];
+            reader.read_exact(&mut body).unwrap();
+
+            let mut updates = updates.lock().unwrap();
+            let (status, reply) = match request.trim_end() {
+                "GET /automation/v4/flows/3549922549 HTTP/1.1" => {
+                    ("200 OK", updates.last().cloned().unwrap_or_else(workflow))
+                }
+                "PUT /automation/v4/flows/3549922549 HTTP/1.1" => {
+                    updates.push(serde_json::from_slice(&body).unwrap());
+                    ("200 OK", json!({ "revisionId": "8" }))
+                }
+                _ => ("404 Not Found", json!({})),
+            };
+            let reply = reply.to_string();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                reply.len()
+            )
+            .unwrap();
+        }
+
+        /// Checks that there was one update, which changed only the action's code.
+        fn assert_only_the_code_changed(&self) {
+            let updates = self.updates.lock().unwrap();
+            assert_eq!(updates.len(), 1);
+
+            let code = updates[0]["actions"][1]["sourceCode"].as_str().unwrap();
+            let (marker, source) = code.split_once('\n').unwrap();
+            assert!(marker.starts_with("// hsemulator-sha: "), "{marker}");
+            assert_eq!(source, SOURCE);
+
+            let mut expected = workflow();
+            expected["actions"][1]["sourceCode"] = json!(code);
+            for key in ["createdAt", "updatedAt", "dataSources"] {
+                expected.as_object_mut().unwrap().remove(key);
+            }
+            assert_eq!(updates[0], expected);
+        }
+    }
+
+    fn promotable_project() -> TempDir {
+        let dir = project_with_action("js", SOURCE);
+        fs::create_dir_all(dir.path().join(".hsemulator")).unwrap();
+        fs::write(
+            dir.path().join(".hsemulator/cicd.yaml"),
+            "version: 1\n\
+             targets:\n  \
+               production:\n    \
+                 workflow_id: '3549922549'\n    \
+                 selector: { type: secret, value: HS_ACTION__RENAME_CONTACT }\n",
+        )
+        .unwrap();
+        dir
+    }
+
+    fn promote(dir: &TempDir, hubspot: &HubSpot) -> Output {
+        let out = Command::new(env!("CARGO_BIN_EXE_hsemulate"))
+            .args(["promote", "production", "--force"])
+            .current_dir(dir.path())
+            .env("HUBSPOT_TOKEN", "test-token")
+            .env("HSEMULATE_TEST_HUBSPOT_URL", &hubspot.url)
+            .output()
+            .expect("binary runs");
+        assert!(out.status.success(), "{}", terminal(&out));
+        out
+    }
+
+    #[test]
+    fn promote_sends_back_the_whole_workflow() {
+        let hubspot = HubSpot::start();
+        promote(&promotable_project(), &hubspot);
+        hubspot.assert_only_the_code_changed();
+    }
+
+    #[test]
+    fn runtime_promote_sends_back_the_whole_workflow() {
+        let hubspot = HubSpot::start();
+        let server = Server::start("test-key", Some(&hubspot.url));
+        let body = json!({
+            "hubspot_token": "test-token",
+            "workflow_id": "3549922549",
+            "selector": { "type": "secret", "value": "HS_ACTION__RENAME_CONTACT" },
+            "source_code": SOURCE,
+            "force": true
+        });
+
+        let reply = server.post("/promote", Some("Bearer test-key"), &body.to_string());
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        hubspot.assert_only_the_code_changed();
+    }
+
+    #[test]
+    fn promote_warns_about_a_retired_version_even_when_up_to_date() {
+        let hubspot = HubSpot::start();
+        let dir = promotable_project();
+        promote(&dir, &hubspot);
+
+        let out = stderr(&promote(&dir, &hubspot));
+        assert!(out.contains("already up to date"), "{out}");
+        assert!(
+            out.contains("doesn't accept changes to NODE20X actions"),
+            "{out}"
+        );
+        assert_eq!(hubspot.updates.lock().unwrap().len(), 1);
+    }
 }

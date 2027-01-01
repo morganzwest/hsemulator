@@ -87,6 +87,8 @@ hsemulate promote production
 
 If nothing changed, it says the action is already up to date and does nothing.
 
+HubSpot's API replaces the whole workflow on every update, so hsemulator sends everything else in it back unchanged.
+
 Only the file in `action.entry` is sent. Other files it imports are not, so keep the action in a single file. Packages must be ones that HubSpot provides.
 
 ## Settings

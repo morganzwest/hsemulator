@@ -26,6 +26,7 @@ Flags replace the matching setting in `config.yaml` for that run:
 | `--snapshot` | Turns `snapshots.enabled` on |
 | `--watch` | Turns `watch` on |
 | `--repeat <n>` | `repeat` |
+| `--timeout <ms>` | `timeout_ms` |
 | `--budget-time <ms>` | `budgets.duration_ms` |
 | `--budget-mem <mb>` | `budgets.memory_mb` |
 
@@ -100,7 +101,26 @@ Every kind of check is applied, so one run can report several failures.
 - **JavaScript:** hsemulator waits for `main` to finish. If it returned no `outputFields`, it also waits for `callback`. Remaining timers and requests are left to finish too.
 - **Python:** the run ends when `main` returns.
 
-There is no time limit, so an action that loops forever runs until you press `Ctrl+C`.
+### Time limit
+
+A run that takes longer than 60 seconds is stopped, along with the processes the action started. It counts as a failed run, and its logs so far are shown:
+
+```text
+failures:
+- Action returned ok=false: Stopped after 60000 ms, before the action returned a result
+```
+
+The limit applies to each run separately. To change it, set `timeout_ms` in `config.yaml`, or use a flag for one `run`:
+
+```bash
+hsemulate run --timeout 120000
+```
+
+HubSpot itself stops an action after [20 seconds](https://developers.hubspot.com/docs/api-reference/latest/automation/workflow-actions/custom-code-actions), so a higher limit is mostly useful on slow machines.
+
+`0` turns the limit off. Do that to use a debugger that reads what you type, such as Python's `breakpoint()`: while there is a limit, the action's standard input is empty.
+
+On Linux and macOS, a process that was started in its own session or process group, such as with `detached: true` in Node, isn't stopped.
 
 ### When an action fails
 
@@ -110,6 +130,7 @@ A run fails if the action:
 - calls `process.exit()` or `sys.exit()` before it has returned a result
 - can't be loaded, for example because of a syntax error or a missing package
 - waits for a promise that never resolves
+- reaches the [time limit](#time-limit), even if it had already returned its result
 - returns something that isn't valid JSON, including `NaN` or infinity from Python
 - ends before it has returned a result, such as when it crashes or runs out of memory
 

@@ -22,7 +22,7 @@ use axum::{
     Json, Router,
 };
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
 use hyper_util::{
     rt::{TokioExecutor, TokioIo},
     server::conn::auto::Builder,
@@ -39,7 +39,7 @@ use tracing::Span;
 
 /* ---------------- server ---------------- */
 
-pub async fn serve(addr: &str) -> anyhow::Result<()> {
+pub async fn serve(addr: &str, timeout_ms: u64) -> anyhow::Result<()> {
     let api_key = ApiKey::from_env()?;
 
     /*
@@ -51,7 +51,7 @@ pub async fn serve(addr: &str) -> anyhow::Result<()> {
         .allow_headers(Any);
 
     let protected = Router::new()
-        .route("/execute", post(execute))
+        .route("/execute", post(execute).with_state(timeout_ms))
         .route("/validate", post(validate))
         .route("/promote", post(promote))
         .layer(middleware::from_fn_with_state(api_key, api_key_auth));
@@ -190,7 +190,10 @@ async fn promote(Json(req): Json<crate::types::PromoteRequest>) -> impl IntoResp
 }
 
 #[debug_handler]
-async fn execute(Json(req): Json<ExecuteRequest>) -> impl IntoResponse {
+async fn execute(
+    State(timeout_ms): State<u64>,
+    Json(req): Json<ExecuteRequest>,
+) -> impl IntoResponse {
     // 1. Synchronous validation
     if let Err(e) = validate_inline_config(&req.config) {
         return (
@@ -204,7 +207,7 @@ async fn execute(Json(req): Json<ExecuteRequest>) -> impl IntoResponse {
     }
 
     // 2. Async execution
-    match run_inline_execution(req.config, req.mode).await {
+    match run_inline_execution(req.config, req.mode, timeout_ms).await {
         Ok((summary, sink)) => (
             StatusCode::OK,
             Json(ExecuteResponse {

@@ -9,7 +9,7 @@
 //!   so child processes are also found by their parent's ID.
 
 use std::io;
-use std::process::ExitStatus;
+use std::process::{ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
@@ -24,17 +24,30 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// A running action. Dropping it before [`wait`](Self::wait) has returned stops
 /// the action and the processes it started, such as when a request is cancelled.
 ///
-/// Once the action has ended by itself, anything it left running is not touched.
+/// Once `wait` has returned, anything the action left running is not touched.
 pub struct ActionProcess {
     child: Child,
     tree: platform::Tree,
 }
 
 impl ActionProcess {
+    /// Start an action that can be stopped together with its child processes.
+    ///
+    /// It can't read from the terminal. On Linux and macOS, trying to would
+    /// pause it, because it isn't in the terminal's foreground process group.
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
         // Covers the action itself if its process tree can't be stopped
-        command.kill_on_drop(true);
+        command.stdin(Stdio::null()).kill_on_drop(true);
         let (child, tree) = platform::spawn(command)?;
+        Ok(Self { child, tree })
+    }
+
+    /// Start an action that shares this process's standard input, so that it can
+    /// be used with a debugger. On Linux and macOS, stopping it doesn't reach the
+    /// processes it started, but Ctrl+C in the terminal does.
+    pub fn spawn_interactive(command: &mut Command) -> io::Result<Self> {
+        command.stdin(Stdio::inherit()).kill_on_drop(true);
+        let (child, tree) = platform::spawn_interactive(command)?;
         Ok(Self { child, tree })
     }
 
@@ -50,6 +63,14 @@ impl ActionProcess {
         self.child.stderr.take()
     }
 
+    /// Wait until the action itself has ended. Processes it started may still be
+    /// running. Unlike after [`wait`](Self::wait), its process ID stays reserved.
+    pub async fn ended(&mut self) {
+        while !platform::has_ended(&self.child) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
     /// Wait for the action to end. Read its output to the end first: until this
     /// is called, its process ID stays reserved, so stopping it is safe.
     pub async fn wait(&mut self) -> io::Result<ExitStatus> {
@@ -57,10 +78,10 @@ impl ActionProcess {
         self.tree.release();
         Ok(status)
     }
-}
 
-impl Drop for ActionProcess {
-    fn drop(&mut self) {
+    /// Stop the action and the processes it started. Does nothing once
+    /// [`wait`](Self::wait) has returned.
+    pub fn stop(&mut self) {
         // There is no ID once the process has ended and been waited for
         if self.child.id().is_none() {
             return;
@@ -69,8 +90,8 @@ impl Drop for ActionProcess {
         self.tree.kill();
         let _ = self.child.start_kill();
 
-        // Callers remove the action's temporary folder next, so wait here.
-        // Nothing can be awaited while a request is being dropped.
+        // Callers remove the action's temporary folder next, so wait here. This
+        // blocks, because nothing can be awaited while a request is being dropped.
         let deadline = Instant::now() + STOP_TIMEOUT;
         while Instant::now() < deadline {
             let ended = !matches!(self.child.try_wait(), Ok(None));
@@ -80,6 +101,12 @@ impl Drop for ActionProcess {
             thread::sleep(Duration::from_millis(1));
         }
         self.tree.release();
+    }
+}
+
+impl Drop for ActionProcess {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
@@ -108,11 +135,19 @@ mod unix {
     const SIGTERM: i32 = 15;
     const SIG_DFL: usize = 0;
     const SIG_IGN: usize = 1;
+    const P_PID: i32 = 1;
+    const WNOHANG: i32 = 1;
+    const WEXITED: i32 = 4;
+    #[cfg(target_os = "macos")]
+    const WNOWAIT: i32 = 0x20;
+    #[cfg(not(target_os = "macos"))]
+    const WNOWAIT: i32 = 0x0100_0000;
 
     extern "C" {
         fn kill(pid: i32, signal: i32) -> i32;
         fn raise(signal: i32) -> i32;
         fn signal(signal: i32, handler: usize) -> usize;
+        fn waitid(id_type: i32, id: u32, info: *mut c_void, options: i32) -> i32;
         fn write(fd: i32, buf: *const c_void, count: usize) -> isize;
     }
 
@@ -144,6 +179,26 @@ mod unix {
             .filter(|id| *id > 1);
         groups.extend(id);
         Ok((child, Tree(id)))
+    }
+
+    pub fn spawn_interactive(command: &mut Command) -> io::Result<(Child, Tree)> {
+        Ok((command.spawn()?, Tree(None)))
+    }
+
+    pub fn has_ended(child: &Child) -> bool {
+        let Some(id) = child.id() else {
+            return true;
+        };
+        // More than enough room for a `siginfo_t`. Its first field is an i32
+        // that stays 0 while the process is running.
+        let mut info = [0u64; 32];
+        // SAFETY: the buffer is large enough and aligned. WNOWAIT leaves the
+        // process for tokio to wait for.
+        unsafe {
+            let options = WEXITED | WNOHANG | WNOWAIT;
+            waitid(P_PID, id, info.as_mut_ptr().cast(), options) == 0
+                && *info.as_ptr().cast::<i32>() != 0
+        }
     }
 
     impl Tree {
@@ -183,8 +238,8 @@ mod unix {
 
     /// Stop running actions when this process is told to stop.
     ///
-    /// Ctrl+C in a terminal only reaches the server's own process group, which
-    /// the actions are not part of.
+    /// Ctrl+C in a terminal only reaches this process's own group, which the
+    /// actions are not part of.
     pub fn stop_actions_on_exit() -> io::Result<()> {
         let (mut receiver, sender) = UnixStream::pair()?;
         SIGNAL_PIPE.store(sender.into_raw_fd(), Ordering::Relaxed);
@@ -237,6 +292,7 @@ mod windows {
 
     const PROCESS_TERMINATE: u32 = 0x0001;
     const PROCESS_SET_QUOTA: u32 = 0x0100;
+    const WAIT_OBJECT_0: u32 = 0;
     const JOB_OBJECT_BASIC_ACCOUNTING_INFORMATION: i32 = 1;
 
     /// `JOBOBJECT_BASIC_ACCOUNTING_INFORMATION`
@@ -257,6 +313,7 @@ mod windows {
         fn TerminateJobObject(job: RawHandle, exit_code: u32) -> i32;
         fn OpenProcess(access: u32, inherit: i32, id: u32) -> RawHandle;
         fn TerminateProcess(process: RawHandle, exit_code: u32) -> i32;
+        fn WaitForSingleObject(handle: RawHandle, milliseconds: u32) -> u32;
         fn QueryInformationJobObject(
             job: RawHandle,
             class: i32,
@@ -296,6 +353,18 @@ mod windows {
 
         let root = child.id().map(Pid::from_u32);
         Ok((child, Tree { job, root, started }))
+    }
+
+    /// Nothing differs here: a job doesn't affect how a process uses the console.
+    pub fn spawn_interactive(command: &mut Command) -> io::Result<(Child, Tree)> {
+        spawn(command)
+    }
+
+    pub fn has_ended(child: &Child) -> bool {
+        child.raw_handle().is_none_or(|process| {
+            // SAFETY: the handle is open, and no time to wait is given.
+            unsafe { WaitForSingleObject(process, 0) == WAIT_OBJECT_0 }
+        })
     }
 
     /// Add the processes started by `known` ones, and return the new ones.

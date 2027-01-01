@@ -1,7 +1,9 @@
 use anyhow::{bail, Context, Result};
 use serde_json::{json, Value};
+use std::future::Future;
 use std::io::{self, ErrorKind};
 use std::path::Path;
+use std::pin::pin;
 use std::process::{ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime};
@@ -24,6 +26,11 @@ use crate::util::{canonical_path, read_to_string};
 
 /// Where the shim writes the result, in the run's own temporary folder.
 const RESULT_FILE: &str = "result.json";
+
+/// How long to wait for the last output of an action that was stopped. Normally
+/// its streams close at once, but a process that couldn't be stopped, or that
+/// left the action's process group, can keep them open.
+const LAST_LOGS_TIMEOUT: Duration = Duration::from_secs(1);
 
 /* ============================================================
    Public entrypoint
@@ -63,7 +70,10 @@ pub async fn execute_action(
             runs += 1;
 
             let (output, metrics) =
-                invoke_once(&cfg, &execution_id, &action_file, &event, sink).await?;
+                invoke_once(&cfg, &action_file, &event, ActionProcess::spawn, |line| {
+                    sink.emit(log_event(&execution_id, line))
+                })
+                .await?;
 
             // Actions report through a return value or through callback()
             let fields = output["outputFields"]
@@ -107,22 +117,26 @@ pub async fn execute_action(
    Single invocation (NO tokio::spawn)
 ============================================================ */
 
-async fn invoke_once(
+/// Run an action once. `start` starts its process, and `on_line` receives each
+/// line of its output as it arrives.
+///
+/// A run that reaches `cfg.timeout_ms` is stopped, and its result says so.
+pub(crate) async fn invoke_once(
     cfg: &Config,
-    execution_id: &ExecutionId,
     action_file: &Path,
     event: &Value,
-    sink: &mut dyn EventSink,
+    start: impl Fn(&mut TokioCommand) -> io::Result<ActionProcess>,
+    on_line: impl FnMut(&str),
 ) -> Result<(Value, InvocationMetrics)> {
     // Declared before the process, so that it is removed after the process stops
     let tmp = tempdir().context("Failed to create temp dir")?;
 
-    let start = Instant::now();
-    let mut process = spawn_action(cfg, action_file, event, tmp.path(), |command| {
-        // There is nobody to type input. Reading from the server's terminal
-        // would pause the action, because it runs in its own process group.
-        ActionProcess::spawn(command.stdin(Stdio::null()))
-    })?;
+    let started = Instant::now();
+    let mut process = spawn_action(cfg, action_file, event, tmp.path(), start)?;
+    let deadline = match cfg.timeout_ms {
+        0 => None,
+        ms => started.checked_add(Duration::from_millis(ms)),
+    };
 
     let pid = process.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
@@ -130,19 +144,51 @@ async fn invoke_once(
     let stdout = process.take_stdout().context("Failed to capture stdout")?;
     let stderr = process.take_stderr().context("Failed to capture stderr")?;
 
-    for_each_log_line(stdout, stderr, |line| {
-        sink.emit(log_event(execution_id, line))
-    })
-    .await
-    .context("Failed to read the action's output")?;
+    // The limit covers both steps. Either can last forever: a child process can
+    // keep the output open, and an action can close its own output.
+    let mut logs = pin!(for_each_log_line(stdout, stderr, on_line));
+    let mut ended_after = None;
+    let read_logs = async {
+        tokio::select! {
+            read = logs.as_mut() => return read,
+            // Waiting for processes it left behind doesn't count as its own time
+            () = process.ended() => ended_after = Some(started.elapsed()),
+        }
+        logs.as_mut().await
+    };
+    let logs_read = before(deadline, read_logs).await;
+    let logs_ended = logs_read.is_some();
+    let status = match logs_read {
+        Some(read) => {
+            read.context("Failed to read the action's output")?;
+            before(deadline, process.wait()).await
+        }
+        None => None,
+    };
+    let status = status
+        .transpose()
+        .context("Failed while waiting for action to complete")?;
 
-    let status = process.wait().await?;
-    let duration_ms = start.elapsed().as_millis();
+    let duration = ended_after.filter(|_| status.is_some());
+    let duration_ms = duration.unwrap_or_else(|| started.elapsed()).as_millis();
     let max_rss_kb = mem.stop_and_take();
 
-    let mut parsed = read_result(tmp.path(), status);
+    let mut parsed = match status {
+        Some(status) => {
+            let mut result = read_result(tmp.path(), status);
+            fail_if_crashed(&mut result, status);
+            result
+        }
+        None => {
+            process.stop();
+            if !logs_ended {
+                // Includes a last line without a line break
+                let _ = tokio::time::timeout(LAST_LOGS_TIMEOUT, logs).await;
+            }
+            stopped_result(tmp.path(), cfg.timeout_ms)
+        }
+    };
     let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
-    fail_if_crashed(&mut parsed, status);
 
     Ok((
         parsed,
@@ -153,9 +199,17 @@ async fn invoke_once(
     ))
 }
 
+/// Wait for `future`, or return `None` if the deadline passes first.
+async fn before<T>(deadline: Option<Instant>, future: impl Future<Output = T>) -> Option<T> {
+    match deadline {
+        Some(deadline) => tokio::time::timeout_at(deadline.into(), future).await.ok(),
+        None => Some(future.await),
+    }
+}
+
 /// Pass on each line of an action's output as it arrives, until the action and
 /// every process that shares its output have closed both streams.
-pub(crate) async fn for_each_log_line(
+async fn for_each_log_line(
     stdout: impl AsyncRead + Unpin,
     stderr: impl AsyncRead + Unpin,
     handle: impl FnMut(&str),
@@ -183,7 +237,7 @@ async fn for_each_line(stream: impl AsyncRead + Unpin, handle: impl Fn(&str)) ->
 ///
 /// `workdir` receives the event, shim and result files. Each run needs its own,
 /// which must outlive the process. `start` starts the finished command.
-pub(crate) fn spawn_action<P>(
+fn spawn_action<P>(
     cfg: &Config,
     action_file: &Path,
     event: &Value,
@@ -232,7 +286,7 @@ pub(crate) fn spawn_action<P>(
 }
 
 /// The result written by the shim, or a failed one if the action ended first.
-pub(crate) fn read_result(workdir: &Path, status: ExitStatus) -> Value {
+fn read_result(workdir: &Path, status: ExitStatus) -> Value {
     let message = match std::fs::read(workdir.join(RESULT_FILE)) {
         Ok(bytes) => match serde_json::from_slice(&bytes) {
             Ok(result) => return result,
@@ -244,6 +298,35 @@ pub(crate) fn read_result(workdir: &Path, status: ExitStatus) -> Value {
         "ok": false,
         "error": { "type": "runtime", "message": message, "stack": null }
     })
+}
+
+/// The result of a run that reached its time limit. Keeps what the action had
+/// already returned, which is the case if a timer kept it running, for example.
+fn stopped_result(workdir: &Path, timeout_ms: u64) -> Value {
+    let returned = std::fs::read(workdir.join(RESULT_FILE))
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(Value::is_object);
+
+    let reason = match &returned {
+        None => "before the action returned a result".to_string(),
+        Some(result) => match result["error"]["message"].as_str() {
+            Some(error) => format!("although the action had already failed: {error}"),
+            None => "although the action had returned its result. \
+                     A timer, request or child process may have kept it running"
+                .to_string(),
+        },
+    };
+
+    let mut result = returned.unwrap_or_else(|| json!({}));
+    let stack = result.pointer("/error/stack").cloned().unwrap_or_default();
+    result["ok"] = json!(false);
+    result["error"] = json!({
+        "type": "timeout",
+        "message": format!("Stopped after {timeout_ms} ms, {reason}"),
+        "stack": stack
+    });
+    result
 }
 
 /* ============================================================

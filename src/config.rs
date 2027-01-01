@@ -31,6 +31,10 @@ pub struct Config {
     #[serde(default)]
     pub budgets: Option<Budgets>,
 
+    /// Stop a run that takes longer than this. 0 means no limit.
+    #[serde(default = "default_timeout_ms")]
+    pub timeout_ms: u64,
+
     /// Assertions applied to the action output
     #[serde(default)]
     pub assertions: BTreeMap<String, Assertion>,
@@ -183,6 +187,13 @@ pub enum Mode {
 
 fn default_repeat() -> u32 {
     1
+}
+
+/// Long enough for slow machines. HubSpot itself allows 20 seconds.
+pub const DEFAULT_TIMEOUT_MS: u64 = 60_000;
+
+fn default_timeout_ms() -> u64 {
+    DEFAULT_TIMEOUT_MS
 }
 
 impl Config {

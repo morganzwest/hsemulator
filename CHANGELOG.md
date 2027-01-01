@@ -6,13 +6,15 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 
 ### Fixed
 
+- `promote` and the HTTP runtime's `/promote` send back everything HubSpot returns with the workflow, including fields hsemulator doesn't know about. Some fields used to be left out, such as `eventAnchor`, `suppressionFilterBranch` and `uuid`, and HubSpot removes whatever an update leaves out. Only `createdAt`, `updatedAt` and `dataSources` are left out now, as HubSpot recommends.
+- `promote` no longer refuses a workflow because HubSpot returned no `name` or `startActionId`.
 - `cicd init` no longer sets `runtime` to `NODE20X` or `PYTHON39`, which HubSpot is retiring, so promoting keeps the version selected in HubSpot. **If your `.hsemulator/cicd.yaml` has one of these, delete the line.** HubSpot stops accepting changes to Python 3.9 actions on 5 January 2027, and stopped for Node.js 20 on 17 November 2026.
 - `init js` creates an action that returns its result, because HubSpot's Node.js 24 doesn't support `callback()`. Actions that use `callback()` still run locally.
 - `cicd init <language> action` no longer warns about a missing target when `runtime` is left out.
 
 ### Changed
 
-- `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version.
+- `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version, even if the action is already up to date.
 
 - `--help` is clearer, and shows lists and examples on separate lines.
 - HTTP runtime: **`hsemulate runtime` doesn't start until `HSEMULATE_API_KEY` is set to a value that isn't blank**, and says how to set it. A server without a key used to start and answer `500` to everything except `/health`. Set a key even if you only use `/health`.

@@ -1,0 +1,148 @@
+{
+  "id": "3549922549",
+  "isEnabled": true,
+  "flowType": "WORKFLOW",
+  "revisionId": "7",
+  "name": "New form submission workflow",
+  "description": "Welcomes new contacts – and tidies their names",
+  "uuid": "0b0f4c1e-6f5c-4d52-9a53-0c8e6d7f1a2b",
+  "createdAt": "2024-06-07T17:27:08.101Z",
+  "updatedAt": "2024-06-07T17:31:11.263Z",
+  "startActionId": "1",
+  "nextAvailableActionId": "6",
+  "actions": [
+    {
+      "type": "SINGLE_CONNECTION",
+      "actionId": "1",
+      "actionTypeVersion": 0,
+      "actionTypeId": "0-1",
+      "connection": { "edgeType": "STANDARD", "nextActionId": "2" },
+      "fields": { "delta": "1440", "time_unit": "MINUTES" }
+    },
+    {
+      "type": "CUSTOM_CODE",
+      "actionId": "2",
+      "secretNames": ["OTHER_SECRET", "HS_ACTION__RENAME_CONTACT"],
+      "sourceCode": "exports.main = async () => ({ outputFields: {} });",
+      "runtime": "NODE20X",
+      "inputFields": [
+        {
+          "name": "firstname",
+          "value": { "propertyName": "firstname", "type": "OBJECT_PROPERTY" }
+        }
+      ],
+      "outputFields": [{ "name": "success", "type": "BOOLEAN" }],
+      "connection": { "edgeType": "STANDARD", "nextActionId": "3" },
+      "futureActionSetting": { "retries": 3, "createdAt": "2024-06-07" }
+    },
+    {
+      "type": "STATIC_BRANCH",
+      "actionId": "3",
+      "inputValue": {
+        "actionId": "2",
+        "dataKey": "success",
+        "type": "FIELD_DATA"
+      },
+      "staticBranches": [
+        {
+          "branchValue": "true",
+          "connection": { "edgeType": "STANDARD", "nextActionId": "4" }
+        }
+      ],
+      "defaultBranchName": "Failed",
+      "defaultBranch": { "edgeType": "STANDARD", "nextActionId": "5" }
+    },
+    {
+      "type": "SINGLE_CONNECTION",
+      "actionId": "4",
+      "actionTypeVersion": 0,
+      "actionTypeId": "0-9",
+      "fields": {
+        "user_ids": ["2620022"],
+        "delivery_method": "APP",
+        "subject": "New form submission",
+        "body": "Check out the new form submission we received!"
+      }
+    },
+    {
+      "type": "CUSTOM_CODE",
+      "actionId": "5",
+      "secretNames": ["OTHER_SECRET"],
+      "sourceCode": "def main(event):\n    return {\"outputFields\": {}}\n",
+      "runtime": "PYTHON39",
+      "inputFields": [],
+      "outputFields": []
+    }
+  ],
+  "enrollmentCriteria": {
+    "shouldReEnroll": false,
+    "type": "EVENT_BASED",
+    "eventFilterBranches": [
+      {
+        "filterBranches": [],
+        "filters": [
+          {
+            "property": "hs_form_id",
+            "operation": {
+              "operator": "IS_ANY_OF",
+              "includeObjectsWithNoValueSet": false,
+              "values": ["1c2c34c5-c98b-4241-abea-ef227575335b"],
+              "operationType": "ENUMERATION"
+            },
+            "filterType": "PROPERTY"
+          }
+        ],
+        "eventTypeId": "4-1639801",
+        "operator": "HAS_COMPLETED",
+        "filterBranchType": "UNIFIED_EVENTS",
+        "filterBranchOperator": "AND"
+      }
+    ],
+    "listMembershipFilterBranches": []
+  },
+  "enrollmentSchedule": {
+    "type": "DAILY",
+    "timeOfDay": { "hour": 9, "minute": 30 }
+  },
+  "eventAnchor": {
+    "type": "CONTACT_PROPERTY_ANCHOR",
+    "contactProperty": "createdate"
+  },
+  "goalFilterBranch": {
+    "filterBranches": [],
+    "filters": [],
+    "filterBranchType": "AND",
+    "filterBranchOperator": "AND"
+  },
+  "suppressionFilterBranch": {
+    "filterBranches": [],
+    "filters": [],
+    "filterBranchType": "AND",
+    "filterBranchOperator": "AND"
+  },
+  "unEnrollmentSetting": { "type": "ALL", "flowIds": [] },
+  "timeWindows": [
+    {
+      "day": "MONDAY",
+      "startTime": { "hour": 9, "minute": 0 },
+      "endTime": { "hour": 17, "minute": 0 }
+    }
+  ],
+  "blockedDates": [
+    { "dayOfMonth": 25, "month": "DECEMBER", "year": null }
+  ],
+  "customProperties": { "team": "growth" },
+  "crmObjectCreationStatus": "COMPLETE",
+  "type": "CONTACT_FLOW",
+  "objectTypeId": "0-1",
+  "suppressionListIds": [178],
+  "canEnrollFromSalesforce": false,
+  "dataSources": [
+    { "name": "associated_company", "objectTypeId": "0-2", "type": "ASSOCIATION" }
+  ],
+  "futureWorkflowSetting": {
+    "enabled": false,
+    "limits": [1, 2.5, 9007199254740993],
+    "note": null
+  }
+}

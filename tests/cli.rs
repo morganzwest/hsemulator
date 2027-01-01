@@ -269,6 +269,37 @@ def main(event):
     assert!(out.status.success(), "{}", terminal(&out));
 }
 
+/// Workers started in a new interpreter have to find the action themselves.
+#[test]
+fn python_workers_can_import_the_action() {
+    // If they can't, the pool waits forever, so the action ends itself
+    let source = r#"
+import faulthandler, multiprocessing, os, sys
+
+def double(x):
+    print("worker \u2713", x)
+    return x * 2
+
+def main(event):
+    faulthandler.dump_traceback_later(60, exit=True)
+    sys.argv = ["changed"]
+    os.chdir("/")
+    for method in ("spawn", "forkserver"):
+        if method in multiprocessing.get_all_start_methods():
+            with multiprocessing.get_context(method).Pool(1) as pool:
+                assert pool.map(double, [1, 2]) == [2, 4], method
+    return {"outputFields": {"success": True}}
+"#;
+    let dir = project_with_action("python", source);
+    let out = hsemulate(dir.path(), &["run", "--assert", "assertions.json"]);
+    assert!(out.status.success(), "{}", terminal(&out));
+    assert!(
+        stderr(&out).contains("worker \u{2713} 1"),
+        "{}",
+        stderr(&out)
+    );
+}
+
 #[test]
 fn later_fixtures_run_after_an_action_ends_without_a_result() {
     let cases = [

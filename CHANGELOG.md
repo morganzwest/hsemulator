@@ -13,7 +13,7 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `cicd init <language> action` no longer warns about a missing target when `runtime` is left out.
 - The Windows downloads start on a PC without the Microsoft Visual C++ Redistributable. Windows used to refuse to start them, unless you installed with winget, which adds it.
 - Nothing an action prints can break its result any more, including output from programs it starts, such as with `subprocess.run` or `spawnSync(..., { stdio: "inherit" })`. That output is now shown in the logs.
-- Python actions that use dataclasses with `from __future__ import annotations`, or `pickle` with their own classes, no longer fail.
+- Python actions that use dataclasses with `from __future__ import annotations`, `pickle` with their own classes, or `multiprocessing` with their own functions no longer fail.
 - A Python action that returns `NaN` or infinity fails with a message that says the output isn't valid JSON.
 - An action that crashes or ends before returning a result counts as a failed run, so its logs are kept and later fixtures still run. `hsemulate run` used to stop, and the HTTP runtime answered `400` without the logs. It now answers `200` with `"ok": false`.
 - HTTP runtime: when a client disconnects, the action is stopped, along with the processes it started. They used to keep running. Stopping the server with `Ctrl+C` or a termination signal on Linux and macOS stops them too.

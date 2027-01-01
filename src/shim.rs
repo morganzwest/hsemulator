@@ -255,7 +255,11 @@ import os
 import sys
 import traceback
 
+MODULE_NAME = "hs_action_module"
 SHIM_PID = os.getpid()
+# Tells worker processes which action to import. They can't rely on sys.argv,
+# which the action may change.
+ACTION_PATH_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "action_path")
 
 
 def write_result(text):
@@ -285,7 +289,7 @@ def fatal(message, stack=None):
 
 
 def import_python_file(file_path: str):
-    spec = importlib.util.spec_from_file_location("hs_action_module", file_path)
+    spec = importlib.util.spec_from_file_location(MODULE_NAME, file_path)
     if spec is None or spec.loader is None:
         raise RuntimeError(f"Unable to import file: {file_path}")
 
@@ -294,6 +298,26 @@ def import_python_file(file_path: str):
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+class ActionFinder:
+    """Lets a worker process import the action, once it receives something from it."""
+
+    @staticmethod
+    def find_spec(name, path=None, target=None):
+        if name != MODULE_NAME:
+            return None
+        with open(ACTION_PATH_FILE, "rb") as f:
+            return importlib.util.spec_from_file_location(name, os.fsdecode(f.read()))
+
+
+def set_up_logs():
+    # Show each line right away, and keep non-ASCII logs intact on Windows
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
+
+    # Use one stream for everything the action writes, so that it stays in order
+    sys.stdout = sys.stderr
 
 
 def rss_kb():
@@ -316,12 +340,10 @@ def main():
     # Resolved before the action can change the current folder
     result_path = os.path.abspath(sys.argv[3])
 
-    # Show each line right away, and keep non-ASCII logs intact on Windows
-    for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
+    set_up_logs()
 
-    # Use one stream for everything the action writes, so that it stays in order
-    sys.stdout = sys.stderr
+    with open(ACTION_PATH_FILE, "wb") as f:
+        f.write(os.fsencode(os.path.abspath(action_file)))
 
     # Load event
     try:
@@ -382,6 +404,10 @@ def main():
 
 if __name__ == "__main__":
     main()
+elif __name__ == "__mp_main__":
+    # A worker that multiprocessing started in a new interpreter
+    set_up_logs()
+    sys.meta_path.append(ActionFinder)
 
 "#
 }

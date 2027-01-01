@@ -71,7 +71,7 @@ Formatted for reading, that line looks like this:
     {
       "config": "./config.yaml",
       "failures": [
-        "[fixtures/event.json] Snapshot mismatch (snapshots/action.event.snapshot.json):\n  callback.outputFields.success: expected true, got false"
+        "[fixtures/event.json] Snapshot mismatch (snapshots/action.event.snapshot.json):\n  outputFields.success: expected true, got false"
       ],
       "max_duration_ms": 83,
       "max_memory_kb": 57940,

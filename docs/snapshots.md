@@ -21,7 +21,7 @@ After that, any difference fails the run and is listed:
 
 ```text
 Snapshot mismatch (snapshots/score.lead.snapshot.json):
-  callback.outputFields.score: expected 80, got 75
+  outputFields.score: expected 80, got 75
 ```
 
 The whole [result](assertions.md#what-you-can-check) is compared, including values you didn't change on purpose, such as timestamps. The order of a list matters, but the order of keys in an object doesn't. Time, memory and logs are not part of a snapshot.

@@ -21,11 +21,26 @@ Fill in two values in `cicd.yaml`:
 - **`workflow_id`**: open the workflow in HubSpot and copy the second ID in the URL.
 - **`selector.value`**: the name of a secret that only this action uses. hsemulator finds the action by it. If there isn't one, add a secret to the action in HubSpot, with a name such as `HS_ACTION__RENAME_CONTACT`. Its value isn't used.
 
-### 3. Remove the `runtime` line
+### 3. Select a supported version in HubSpot
 
-`runtime` sets the Node or Python version in HubSpot each time you promote. The generated value is `NODE20X` or `PYTHON39`, which HubSpot is [retiring](https://developers.hubspot.com/docs/api-reference/latest/automation/workflow-actions/custom-code-actions). Delete the line to keep the version selected in HubSpot.
+Promoting keeps the Node or Python version selected in the HubSpot action, so choose one that HubSpot still [accepts changes to](https://developers.hubspot.com/docs/api-reference/latest/automation/workflow-actions/custom-code-actions):
 
-If that version is Node.js 24, your action must [return its result](getting-started.md#return-the-result-in-javascript) instead of using `callback()`.
+| Version | HubSpot accepts changes |
+| --- | --- |
+| Node.js 24 | Yes. Your action must [return its result](getting-started.md#return-the-result-in-javascript) instead of using `callback()`. |
+| Node.js 20 and earlier | Not since 17 November 2026 |
+| Python 3.14 | Yes |
+| Python 3.9 | Until 5 January 2027 |
+
+If `cicd.yaml` has a `runtime` line with `NODE20X` or `PYTHON39`, from version 0.4.2 or earlier, delete it. Otherwise each promotion asks HubSpot to switch the action back to that version.
+
+#### Set the version from `cicd.yaml`
+
+To switch the version when you promote, add `runtime` to the target with HubSpot's API name for it. HubSpot doesn't document the names for Node.js 24 or Python 3.14, so hsemulator can't suggest or check them. To find the name, select the version in HubSpot, save, then read the workflow and look for `runtime` in the action:
+
+```bash
+curl -H "Authorization: Bearer $HUBSPOT_TOKEN" https://api.hubapi.com/automation/v4/flows/<workflow_id>
+```
 
 ### 4. Provide a token
 
@@ -103,7 +118,7 @@ targets:
 | `workflow_id` | required | The workflow to update. |
 | `selector.type` | required | Always `secret`. |
 | `selector.value` | required | A secret name used by exactly one custom code action in the workflow. |
-| `runtime` | unchanged | HubSpot runtime to switch the action to. |
+| `runtime` | unchanged | HubSpot's API name for the [version to switch the action to](#3-select-a-supported-version-in-hubspot). |
 | `safety.require_clean_tests` | `true` | The latest test must have passed, with the current code. |
 | `safety.require_snapshot_match` | `true` | The latest test must have no snapshot mismatches. |
 | `safety.max_duration_ms` | none | Slowest run allowed in the latest test. |
@@ -158,6 +173,7 @@ With `dry_run: true`, `promote` reads the workflow from HubSpot, does every chec
 | `No CUSTOM_CODE action found` | No action in the workflow uses the secret in `selector.value`. |
 | `matched 2 actions` | Several actions use that secret. Choose a name only one of them uses. |
 | `HubSpot GET flow failed` | Check the token, its scope and `workflow_id`. |
+| `HubSpot doesn't accept changes to … actions` | A warning that the update is likely to fail. Select a [supported version](#3-select-a-supported-version-in-hubspot). |
 | `HubSpot PUT flow failed` | HubSpot rejected the update. If someone edited the workflow at the same moment, promote again. |
 
 Nothing is retried automatically.

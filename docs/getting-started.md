@@ -93,7 +93,7 @@ When it works, paste the same code back into HubSpot, or let hsemulator [deploy 
 
 ### Return the result in JavaScript
 
-The JavaScript example passes its result to `callback()`. HubSpot's Node.js 24 runtime [doesn't support that](https://developers.hubspot.com/docs/api-reference/legacy/automation/workflow-actions/upgrade-custom-code-actions-to-node-24), and new HubSpot actions can no longer use Node.js 20. Return the result instead:
+Older JavaScript actions pass their result to `callback()`. HubSpot's Node.js 24 runtime [doesn't support that](https://developers.hubspot.com/docs/api-reference/legacy/automation/workflow-actions/upgrade-custom-code-actions-to-node-24), and new HubSpot actions can no longer use Node.js 20. Return the result instead, as the example does:
 
 ```js
 exports.main = async (event) => {
@@ -111,6 +111,11 @@ scoop update hsemulate
 ```
 
 Otherwise, install the new version over the old one.
+
+### Coming from 0.4.2 or earlier
+
+- **`.hsemulator/cicd.yaml`:** delete `runtime: NODE20X` or `runtime: PYTHON39`, and [select a supported version in HubSpot](cicd-promotion.md#3-select-a-supported-version-in-hubspot).
+- **JavaScript actions that use `callback()`:** [return the result](#return-the-result-in-javascript) before you move them to Node.js 24. Then change `callback.outputFields.` to `outputFields.` in your assertions, and delete their snapshots.
 
 ### Coming from 0.4.1 or earlier
 

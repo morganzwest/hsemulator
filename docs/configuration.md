@@ -88,11 +88,11 @@ The JSON looks like this. `failures` is added when a run fails, and `run` and `r
   },
   "ok": true,
   "output": {
-    "callback": { "outputFields": { "success": true } },
+    "callback": null,
     "error": null,
     "language": "node",
     "ok": true,
-    "outputFields": null
+    "outputFields": { "success": true }
   }
 }
 ```

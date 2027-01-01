@@ -28,9 +28,10 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
         bail!("--branch can only be used with `cicd init action`");
     }
 
-    let runtime = match runtime.as_str() {
-        "js" => "NODE20X",
-        "python" => "PYTHON39",
+    // How HubSpot's runtime names start for this language
+    let language = match runtime.as_str() {
+        "js" => "NODE",
+        "python" => "PYTHON",
         _ => bail!("Unsupported runtime: {}", runtime),
     };
 
@@ -38,13 +39,12 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
     let adding_workflow = matches!(kind, Some(CicdInitKind::Action));
     if adding_workflow && Path::new(CICD_CONFIG).exists() {
         eprintln!("{CICD_CONFIG} already exists (skipping)");
-        let language = runtime.trim_end_matches(|c: char| c != 'E' && c != 'N');
         let existing = fs::read_to_string(CICD_CONFIG).unwrap_or_default();
-        if !existing.contains(&format!("runtime: {language}")) {
+        if only_targets_other_languages(&existing, language) {
             eprintln!("Warning: it has no {language} target. Update `runtime` before promoting.");
         }
     } else {
-        create_cicd_yaml(runtime)?;
+        create_cicd_yaml()?;
     }
 
     // Optionally create GitHub Actions workflow
@@ -56,9 +56,23 @@ fn init(kind: Option<CicdInitKind>, runtime: String, branch: Option<String>) -> 
     Ok(())
 }
 
+/// Whether every target sets a `runtime` for another language. A target without
+/// one keeps the version selected in HubSpot, so it suits any language.
+fn only_targets_other_languages(cicd_yaml: &str, language: &str) -> bool {
+    let config: serde_yaml::Value = serde_yaml::from_str(cicd_yaml).unwrap_or_default();
+    config["targets"].as_mapping().is_some_and(|targets| {
+        !targets.is_empty()
+            && targets.values().all(|target| {
+                target["runtime"]
+                    .as_str()
+                    .is_some_and(|r| !r.to_ascii_uppercase().starts_with(language))
+            })
+    })
+}
+
 /* ---------------- file creators ---------------- */
 
-fn create_cicd_yaml(runtime: &str) -> Result<()> {
+fn create_cicd_yaml() -> Result<()> {
     ensure_dir(Path::new(".hsemulator"))?;
 
     let path = Path::new(CICD_CONFIG);
@@ -66,8 +80,7 @@ fn create_cicd_yaml(runtime: &str) -> Result<()> {
         bail!("{:?} already exists (refusing to overwrite)", path);
     }
 
-    fs::write(path, default_cicd_yaml(runtime))
-        .with_context(|| format!("Failed to write {:?}", path))?;
+    fs::write(path, default_cicd_yaml()).with_context(|| format!("Failed to write {:?}", path))?;
 
     eprintln!("Created {:?}", path);
     Ok(())
@@ -91,9 +104,8 @@ fn create_github_action(branch: &str) -> Result<()> {
 
 /* ---------------- templates ---------------- */
 
-fn default_cicd_yaml(runtime: &str) -> String {
-    format!(
-        r#"
+fn default_cicd_yaml() -> &'static str {
+    r#"
 version: 1
 
 hubspot:
@@ -110,7 +122,9 @@ targets:
       value: HS_ACTION__REPLACE_ME
       require_unique: true
 
-    runtime: {runtime}
+    # Promoting keeps the Node or Python version selected in HubSpot. To set it
+    # from here instead, use HubSpot's API name for the version:
+    # runtime: "REPLACE_ME"
 
     safety:
       require_clean_tests: true
@@ -122,9 +136,7 @@ targets:
     deploy:
       mode: full-flow-replace
       dry_run: false
-"#,
-        runtime = runtime
-    )
+"#
 }
 
 fn default_github_action(branch: &str) -> String {
@@ -197,10 +209,23 @@ mod tests {
     }
 
     #[test]
-    fn cicd_yaml_is_valid_and_sets_runtime() {
+    fn cicd_yaml_is_valid_and_keeps_the_runtime_selected_in_hubspot() {
         let parsed: serde_yaml::Value =
-            serde_yaml::from_str(&default_cicd_yaml("PYTHON39")).expect("valid YAML");
+            serde_yaml::from_str(default_cicd_yaml()).expect("valid YAML");
 
-        assert_eq!(parsed["targets"]["production"]["runtime"], "PYTHON39");
+        let target = &parsed["targets"]["production"];
+        assert_eq!(target["workflow_id"], "REPLACE_ME");
+        assert!(target.get("runtime").is_none());
+    }
+
+    #[test]
+    fn language_warning_needs_every_target_to_set_another_runtime() {
+        let warns = |yaml: &str| only_targets_other_languages(yaml, "NODE");
+
+        assert!(!warns(default_cicd_yaml()));
+        assert!(!warns("targets: { a: { runtime: NODE20X } }"));
+        assert!(!warns("targets: { a: { runtime: PYTHON39 }, b: {} }"));
+        assert!(warns("targets: { a: { runtime: PYTHON39 } }"));
+        assert!(!warns("not: [valid"));
     }
 }

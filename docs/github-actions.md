@@ -12,7 +12,7 @@ hsemulator can create a GitHub workflow that tests your action on every push, th
 
    This creates `.github/workflows/hsemulator.yml`, and `.hsemulator/cicd.yaml` if you don't have one.
 
-2. Follow [the promotion setup](cicd-promotion.md#set-it-up), including the first promotion with `--force`. The workflow never uses `--force`, so it can't take over an action by itself.
+2. Follow [the promotion setup](cicd-promotion.md#set-it-up), including the first promotion with `--force`. The workflow never uses `--force`, so it can't take over an action by itself, and it fails if someone [edited the action in HubSpot](cicd-promotion.md#protection-against-overwriting).
 
 3. In GitHub, go to **Settings → Secrets and variables → Actions → New repository secret** and add your token as `HUBSPOT_TOKEN`.
 

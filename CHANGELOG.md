@@ -17,7 +17,8 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 ### Changed
 
 - `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version, even if the action is already up to date.
-
+- **`promote` and the HTTP runtime's `/promote` stop if the action's code was edited in HubSpot since the last promotion.** The edit used to be overwritten without a warning, or reported as "already up to date" if the local code hadn't changed. A CI job that promotes such an action now fails until you copy the edit into your local file, or promote once with `--force` (`"force": true` over HTTP). Actions promoted by earlier versions are checked too.
+- HTTP runtime: the `/promote` response has a `warning` when `force` replaces code that hsemulator didn't write.
 - `--help` is clearer, and shows lists and examples on separate lines.
 - HTTP runtime: **`hsemulate runtime` doesn't start until `HSEMULATE_API_KEY` is set to a value that isn't blank**, and says how to set it. A server without a key used to start and answer `500` to everything except `/health`. Set a key even if you only use `/health`.
 - HTTP runtime: the key is read once, when the server starts.

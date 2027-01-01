@@ -634,8 +634,7 @@ async fn forward_logs(stdout: ChildStdout, stderr: ChildStderr) {
 /* ---------------- utilities ---------------- */
 
 fn load_external_assertions(path: &Path) -> Result<BTreeMap<String, Assertion>> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read assertions file: {:?}", path))?;
+    let raw = read_to_string(path)?;
     let map = serde_json::from_str(&raw).context("Failed to parse assertions JSON")?;
     Ok(map)
 }

@@ -2,6 +2,7 @@
 
 //! Snapshot storage and comparison.
 
+use crate::util::read_to_string;
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -16,8 +17,7 @@ pub fn snapshot_path(base_dir: &Path, key: &str) -> PathBuf {
 
 /// Load a snapshot file from disk.
 pub fn load_snapshot(path: &Path) -> Result<Value> {
-    let raw = std::fs::read_to_string(path)
-        .with_context(|| format!("Failed to read snapshot file {:?}", path))?;
+    let raw = read_to_string(path)?;
 
     let parsed: Value = serde_json::from_str(&raw).context("Snapshot file is not valid JSON")?;
 

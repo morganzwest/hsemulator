@@ -168,6 +168,155 @@ exports.main = async (event, callback) => {
     );
 }
 
+/// The child process and the direct write print something that looks like a result.
+#[test]
+fn output_from_child_processes_is_only_logged() {
+    let js = r#"
+const fs = require("node:fs");
+const { spawnSync } = require("node:child_process");
+exports.main = async () => {
+  spawnSync(process.execPath, ["-e", `console.log('{"ok": false}')`], { stdio: "inherit" });
+  fs.writeSync(1, '{"direct": 1}\n');
+  return { outputFields: { success: true } };
+};
+"#;
+    // A process forked by the action returns its own result, which doesn't count
+    let py = r#"
+import os, subprocess, sys
+
+def main(event):
+    subprocess.run([sys.executable, "-c", "print('{\"ok\": false}')"])
+    os.write(1, b'{"direct": 1}\n')
+    if hasattr(os, "fork"):
+        pid = os.fork()
+        if pid == 0:
+            print("from the fork")
+            return {"outputFields": {"success": False}}
+        os.waitpid(pid, 0)
+    return {"outputFields": {"success": True}}
+"#;
+
+    for (language, source) in [("js", js), ("python", py)] {
+        let dir = project_with_action(language, source);
+        let args = ["run", "--assert", "assertions.json"];
+        let out = hsemulate(dir.path(), &args);
+        assert!(out.status.success(), "{language}: {}", terminal(&out));
+        for expected in [r#"{"ok": false}"#, r#"{"direct": 1}"#] {
+            assert!(
+                stderr(&out).contains(expected),
+                "{language}: missing {expected}: {}",
+                stderr(&out)
+            );
+        }
+        if language == "python" && cfg!(unix) {
+            assert!(stderr(&out).contains("from the fork"), "{}", stderr(&out));
+        }
+
+        let out = hsemulate(dir.path(), &["test"]);
+        let result: Value = serde_json::from_str(&stdout(&out)).expect("test prints JSON only");
+        assert_eq!(result["ok"], true, "{language}: {result}");
+    }
+}
+
+#[test]
+fn logs_keep_their_order() {
+    let js = r#"
+exports.main = async () => {
+  console.log("one");
+  process.stderr.write("two\n");
+  process.stdout.write("three\n");
+  console.error("four");
+  return { outputFields: { success: true } };
+};
+"#;
+    let py = r#"
+import sys
+
+def main(event):
+    print("one")
+    print("two", file=sys.stderr)
+    sys.stdout.buffer.write(b"three\n")
+    sys.stdout.flush()
+    print("four", file=sys.stderr)
+    return {"outputFields": {"success": True}}
+"#;
+
+    for (language, source) in [("js", js), ("python", py)] {
+        let out = hsemulate(project_with_action(language, source).path(), &["run"]);
+        assert!(out.status.success(), "{language}: {}", terminal(&out));
+        let logs = stderr(&out);
+        let lines: Vec<_> = logs.lines().take(4).collect();
+        assert_eq!(lines, ["one", "two", "three", "four"], "{language}");
+    }
+}
+
+#[test]
+fn python_modules_can_look_themselves_up() {
+    let source = r#"
+from __future__ import annotations
+import pickle
+from dataclasses import dataclass
+
+@dataclass
+class A:
+    x: bool = True
+
+def main(event):
+    return {"outputFields": {"success": pickle.loads(pickle.dumps(A())).x}}
+"#;
+    let dir = project_with_action("python", source);
+    let out = hsemulate(dir.path(), &["run", "--assert", "assertions.json"]);
+    assert!(out.status.success(), "{}", terminal(&out));
+}
+
+#[test]
+fn later_fixtures_run_after_an_action_ends_without_a_result() {
+    let cases = [
+        (
+            "js",
+            "exports.main = async (e) => { console.log('ran', e.id); process.kill(process.pid, 'SIGKILL'); await new Promise(() => setInterval(() => {}, 50)); };",
+        ),
+        (
+            "python",
+            "import os\ndef main(event):\n    print('ran', event['id'])\n    os._exit(0)\n",
+        ),
+    ];
+
+    for (language, source) in cases {
+        let dir = project_with_action(language, source);
+        for id in ["1", "2"] {
+            let event = format!(r#"{{ "id": {id} }}"#);
+            fs::write(dir.path().join(format!("fixtures/{id}.json")), event).unwrap();
+        }
+        let fixtures = [
+            "--fixture",
+            "fixtures/1.json",
+            "--fixture",
+            "fixtures/2.json",
+        ];
+        let out = hsemulate(dir.path(), &[&["run"], &fixtures[..]].concat());
+
+        assert_eq!(out.status.code(), Some(1), "{language}");
+        for id in ["1", "2"] {
+            assert!(
+                stderr(&out).contains(&format!("ran {id}")),
+                "{language}: {}",
+                stderr(&out)
+            );
+            assert!(
+                stdout(&out).contains(&format!("fixture: fixtures/{id}.json")),
+                "{language}: {}",
+                stdout(&out)
+            );
+        }
+        assert!(
+            stdout(&out).contains("Action ended without a result"),
+            "{language}: {}",
+            stdout(&out)
+        );
+    }
+}
+
 #[test]
 fn memory_budget_accepts_realistic_limits_and_rejects_tiny_ones() {
     let dir = project("js");
@@ -304,6 +453,8 @@ fn abrupt_endings_are_explained() {
         ("python", "import not_installed", "Failed to load action file: No module named 'not_installed'"),
         ("python", "import sys\nsys.exit()", "it called sys.exit()"),
         ("python", "def main(event):\n    return {'a': object()}\n", "not valid JSON"),
+        ("python", "def main(event):\n    return {'a': float('nan')}\n", "Output is not valid JSON"),
+        ("python", "def main(event):\n    return {'a': float('inf')}\n", "Output is not valid JSON"),
         (
             "python",
             "import sys\ndef main(event):\n    print('before')\n    sys.exit(3)\n",
@@ -553,6 +704,15 @@ impl Server {
     }
 }
 
+/// What the action logged, from an `/execute` response.
+fn log_lines(reply: &Value) -> Vec<&str> {
+    let events = reply["events"].as_array().unwrap();
+    events
+        .iter()
+        .filter_map(|event| event["message"].as_str())
+        .collect()
+}
+
 fn file_size(path: &Path) -> u64 {
     fs::metadata(path).map(|file| file.len()).unwrap_or(0)
 }
@@ -703,13 +863,62 @@ fn runtime_keeps_the_result_and_every_log_line() {
     assert_eq!(result["ok"], true, "{reply}");
     assert_eq!(result["outputFields"]["a"], 1, "{reply}");
 
-    let logs: Vec<_> = reply["events"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|event| event["message"].as_str())
-        .collect();
-    assert_eq!(logs, ["a\u{fffd}b", "valid", "late"]);
+    assert_eq!(log_lines(&reply), ["a\u{fffd}b", "valid", "late"]);
+}
+
+#[test]
+fn runtime_keeps_results_of_simultaneous_runs_apart() {
+    let server = Server::start("test-key", None);
+
+    // Each one leaves a process behind that prints something like a result
+    let run = |id: usize| {
+        let source = r#"
+            const { spawn, spawnSync } = require("node:child_process");
+            const print = (text) => `console.log(JSON.stringify({ ok: false, ${text}: ID }))`;
+            exports.main = async () => {
+              spawnSync(process.execPath, ["-e", print("child")], { stdio: "inherit" });
+              const late = `setTimeout(() => ${print("late")}, 1000)`;
+              spawn(process.execPath, ["-e", late], {
+                stdio: ["ignore", "inherit", "ignore"],
+                detached: true,
+              }).unref();
+              return { outputFields: { id: ID } };
+            };
+        "#;
+        server.execute(&source.replace("ID", &id.to_string()))
+    };
+    let replies: Vec<Value> = std::thread::scope(|scope| {
+        let runs: Vec<_> = (0..3).map(|id| scope.spawn(move || run(id))).collect();
+        runs.into_iter().map(|run| run.join().unwrap()).collect()
+    });
+
+    for (id, reply) in replies.iter().enumerate() {
+        let result = &reply["summary"]["result"];
+        assert_eq!(result["ok"], true, "{reply}");
+        assert_eq!(result["outputFields"]["id"], id, "{reply}");
+        let expected = ["child", "late"].map(|text| format!(r#"{{"ok":false,"{text}":{id}}}"#));
+        assert_eq!(log_lines(reply), expected);
+    }
+}
+
+#[test]
+fn runtime_reports_an_action_that_ends_without_a_result() {
+    let server = Server::start("test-key", None);
+    let reply = server.execute(
+        r#"
+        exports.main = () => {
+          console.log("before");
+          process.kill(process.pid, "SIGKILL");
+          return new Promise(() => setInterval(() => {}, 50));
+        };
+        "#,
+    );
+
+    let result = &reply["summary"]["result"];
+    assert_eq!(result["ok"], false, "{reply}");
+    let failure = result["failures"][0].as_str().unwrap();
+    assert!(failure.contains("ended without a result"), "{failure}");
+    assert_eq!(log_lines(&reply), ["before"]);
 }
 
 /// Promotion against a local stand-in for HubSpot. Release builds can't be

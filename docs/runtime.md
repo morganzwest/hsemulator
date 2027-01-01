@@ -115,7 +115,7 @@ The code and events are part of the request, so nothing needs to exist on the se
 - `ok` is `false` if any run failed, and `failures` says why. The status is still `200`, including when the code has a syntax error.
 - `runs` counts every run, across all fixtures and repeats.
 - `outputFields` comes from the last run that produced any.
-- `events` lists what happened in order. The example shows one of them. The kinds are `ExecutionCreated`, `ValidationStarted`, `ExecutionStarted`, `Stdout`, `Stderr` and `ExecutionFinished`. Lines the action logs are `Stdout`, or `Stderr` for `console.error` and `console.warn`.
+- `events` lists what happened in order. The example shows one of them. The kinds are `ExecutionCreated`, `ValidationStarted`, `ExecutionStarted`, `Stdout`, `Stderr` and `ExecutionFinished`. Lines the action logs are `Stdout`, or `Stderr` for `console.error` and `console.warn`. Lines printed by programs it starts are `Stdout`.
 
 If the client disconnects before the response, the action is stopped, along with the processes it started. On Linux and macOS, a process that was started in its own session or process group, such as with `detached: true` in Node, keeps running.
 

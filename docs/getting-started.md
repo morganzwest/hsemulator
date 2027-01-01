@@ -72,6 +72,10 @@ time: 121ms
 memory: 56.6MB
 output:
 {
+  "callback": null,
+  "error": null,
+  "language": "node",
+  "ok": true,
   "outputFields": {
     "success": true
   }

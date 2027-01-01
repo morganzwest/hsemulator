@@ -5,7 +5,7 @@ use crate::cicd;
 use crate::cli::{Cli, Command};
 use crate::config::{Assertion, Budgets, Config, Mode, OutputMode};
 use crate::engine;
-use crate::engine::execute::spawn_action;
+use crate::engine::execute::{for_each_line, spawn_action};
 use crate::metrics::{InvocationMetrics, MemoryTracker};
 use crate::promote;
 use crate::shim::{action_failure, fail_if_crashed, strip_log_prefix, take_reported_rss_kb};
@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use tempfile::tempdir;
-use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::ChildStderr;
 
 #[derive(Debug)]
@@ -593,7 +592,9 @@ async fn invoke_once(
     let tmp = tempdir().context("Failed to create temp dir")?;
 
     let start = Instant::now();
-    let mut child = spawn_action(cfg, action_file, event, tmp.path())?;
+    let mut child = spawn_action(cfg, action_file, event, tmp.path(), |command| {
+        command.spawn()
+    })?;
 
     let stderr = child.stderr.take().context("Failed to capture stderr")?;
     let logs = tokio::spawn(forward_logs(stderr));
@@ -627,14 +628,7 @@ async fn invoke_once(
 
 /// Stream action logs to the terminal as they arrive, without internal tags.
 async fn forward_logs(stderr: ChildStderr) {
-    let mut reader = BufReader::new(stderr);
-    let mut buf = Vec::new();
-
-    while matches!(reader.read_until(b'\n', &mut buf).await, Ok(n) if n > 0) {
-        let line = String::from_utf8_lossy(&buf);
-        eprintln!("{}", strip_log_prefix(line.trim_end_matches(['\r', '\n'])));
-        buf.clear();
-    }
+    let _ = for_each_line(stderr, |line| eprintln!("{}", strip_log_prefix(line))).await;
 }
 
 /* ---------------- utilities ---------------- */

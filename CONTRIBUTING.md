@@ -54,6 +54,7 @@ On Windows, `.cargo/config.toml` builds the C runtime into `hsemulate.exe`, so i
 | `src/checks.rs`, `src/snapshot.rs` | Assertions, budgets and snapshots |
 | `src/promote.rs`, `src/cicd.rs` | Deploying to HubSpot, and CI scaffolding |
 | `src/runtime.rs`, `src/engine/` | The HTTP server and its execution engine |
+| `src/process.rs` | Stopping an action and the processes it started |
 
 ## Releasing
 

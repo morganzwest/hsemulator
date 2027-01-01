@@ -23,6 +23,7 @@ mod engine;
 mod execution_id;
 mod inline;
 mod metrics;
+mod process;
 mod promote;
 mod runner;
 mod runtime;

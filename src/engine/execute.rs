@@ -1,12 +1,12 @@
 use anyhow::{bail, Context, Result};
 use serde_json::Value;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant, SystemTime};
 use tempfile::tempdir;
-use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::{Child, Command as TokioCommand};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, BufReader};
+use tokio::process::Command as TokioCommand;
 
 use crate::config::Config;
 use crate::engine::events::{ExecutionEvent, ExecutionEventKind};
@@ -14,6 +14,7 @@ use crate::engine::sink::EventSink;
 use crate::engine::ExecutionResult;
 use crate::execution_id::ExecutionId;
 use crate::metrics::{InvocationMetrics, MemoryTracker};
+use crate::process::ActionProcess;
 use crate::shim::{
     action_failure, fail_if_crashed, node_shim, python_shim, strip_log_prefix,
     take_reported_rss_kb, ERR_PREFIX,
@@ -112,39 +113,35 @@ async fn invoke_once(
     event: &Value,
     sink: &mut dyn EventSink,
 ) -> Result<(Value, InvocationMetrics)> {
+    // Declared before the process, so that it is removed after the process stops
     let tmp = tempdir().context("Failed to create temp dir")?;
 
     let start = Instant::now();
-    let mut child = spawn_action(cfg, action_file, event, tmp.path())?;
+    let mut process = spawn_action(cfg, action_file, event, tmp.path(), |command| {
+        // There is nobody to type input. Reading from the server's terminal
+        // would pause the action, because it runs in its own process group.
+        ActionProcess::spawn(command.stdin(Stdio::null()))
+    })?;
 
-    let pid = child.id().context("Failed to get child PID")?;
+    let pid = process.id().context("Failed to get child PID")?;
     let mem = MemoryTracker::start(pid, Duration::from_millis(20));
 
-    let mut stdout_lines = BufReader::new(child.stdout.take().unwrap()).lines();
-    let mut stderr_lines = BufReader::new(child.stderr.take().unwrap()).lines();
-
-    let mut final_stdout = String::new();
-    let (mut stdout_open, mut stderr_open) = (true, true);
+    let mut stdout = process.take_stdout().context("Failed to capture stdout")?;
+    let stderr = process.take_stderr().context("Failed to capture stderr")?;
 
     // Drain both streams fully: stdout can close while logs are still buffered.
-    while stdout_open || stderr_open {
-        tokio::select! {
-            line = stdout_lines.next_line(), if stdout_open => match line? {
-                Some(l) => final_stdout.push_str(&l),
-                None => stdout_open = false,
-            },
-            line = stderr_lines.next_line(), if stderr_open => match line? {
-                Some(l) => sink.emit(log_event(execution_id, &l)),
-                None => stderr_open = false,
-            },
-        }
-    }
+    let mut result = Vec::new();
+    tokio::try_join!(
+        stdout.read_to_end(&mut result),
+        for_each_line(stderr, |line| sink.emit(log_event(execution_id, line))),
+    )
+    .context("Failed to read the action's output")?;
 
-    let status = child.wait().await?;
+    let status = process.wait().await?;
     let duration_ms = start.elapsed().as_millis();
     let max_rss_kb = mem.stop_and_take();
 
-    let mut parsed: Value = serde_json::from_str(final_stdout.trim())
+    let mut parsed: Value = serde_json::from_slice(&result)
         .with_context(|| format!("Action ended without a result ({status})"))?;
     let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
     fail_if_crashed(&mut parsed, status);
@@ -158,15 +155,32 @@ async fn invoke_once(
     ))
 }
 
+/// Pass on each line as it arrives, replacing bytes that aren't valid UTF-8.
+pub(crate) async fn for_each_line(
+    stream: impl AsyncRead + Unpin,
+    mut handle: impl FnMut(&str),
+) -> io::Result<()> {
+    let mut reader = BufReader::new(stream);
+    let mut buf = Vec::new();
+
+    while reader.read_until(b'\n', &mut buf).await? > 0 {
+        handle(String::from_utf8_lossy(&buf).trim_end_matches(['\r', '\n']));
+        buf.clear();
+    }
+    Ok(())
+}
+
 /// Start the shim for an action, with stdout and stderr captured.
 ///
 /// `workdir` receives the event and shim files and must outlive the process.
-pub(crate) fn spawn_action(
+/// `start` starts the finished command.
+pub(crate) fn spawn_action<P>(
     cfg: &Config,
     action_file: &Path,
     event: &Value,
     workdir: &Path,
-) -> Result<Child> {
+    start: impl Fn(&mut TokioCommand) -> io::Result<P>,
+) -> Result<P> {
     let event_path = workdir.join("event.json");
     std::fs::write(&event_path, serde_json::to_vec_pretty(event)?)
         .context("Failed to write event.json")?;
@@ -187,23 +201,24 @@ pub(crate) fn spawn_action(
     std::fs::write(&shim_path, shim_code).context("Failed to write runner shim")?;
 
     let spawn = |program: &str| {
-        TokioCommand::new(program)
+        let mut command = TokioCommand::new(program);
+        command
             .arg(&shim_path)
             .arg(action_file)
             .arg(&event_path)
             .envs(&cfg.env)
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+            .stderr(Stdio::piped());
+        start(&mut command)
     };
 
-    let child = match spawn(runtime) {
+    let started = match spawn(runtime) {
         // Many Linux and macOS systems only provide `python3`
         Err(e) if e.kind() == ErrorKind::NotFound && runtime == "python" => spawn("python3"),
         other => other,
     };
 
-    child.with_context(|| format!("Failed to start '{runtime}'. Is it installed and on PATH?"))
+    started.with_context(|| format!("Failed to start '{runtime}'. Is it installed and on PATH?"))
 }
 
 /* ============================================================

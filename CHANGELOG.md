@@ -11,6 +11,8 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `cicd init` no longer sets `runtime` to `NODE20X` or `PYTHON39`, which HubSpot is retiring, so promoting keeps the version selected in HubSpot. **If your `.hsemulator/cicd.yaml` has one of these, delete the line.** HubSpot stops accepting changes to Python 3.9 actions on 5 January 2027, and stopped for Node.js 20 on 17 November 2026.
 - `init js` creates an action that returns its result, because HubSpot's Node.js 24 doesn't support `callback()`. Actions that use `callback()` still run locally.
 - `cicd init <language> action` no longer warns about a missing target when `runtime` is left out.
+- HTTP runtime: when a client disconnects, the action is stopped, along with the processes it started. They used to keep running. Stopping the server with `Ctrl+C` or a termination signal on Linux and macOS stops them too.
+- HTTP runtime: a log line that isn't valid UTF-8 no longer makes the request fail. The invalid bytes are replaced, as in `hsemulate run`.
 
 ### Changed
 
@@ -19,6 +21,7 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - `--help` is clearer, and shows lists and examples on separate lines.
 - HTTP runtime: **`hsemulate runtime` doesn't start until `HSEMULATE_API_KEY` is set to a value that isn't blank**, and says how to set it. A server without a key used to start and answer `500` to everything except `/health`. Set a key even if you only use `/health`.
 - HTTP runtime: the key is read once, when the server starts.
+- HTTP runtime: an action's standard input is always empty. It used to be the server's own.
 - HTTP runtime: the server accepts HTTP/1.1 only. If a proxy or host is set to use HTTP/2 to reach it, switch that to HTTP/1.1.
 - Updated the Rust dependencies that had published advisories and a compatible fix. Building from source still needs Rust 1.85 or later.
 

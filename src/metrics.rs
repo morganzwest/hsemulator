@@ -118,9 +118,30 @@ impl MemoryTracker {
     }
 }
 
+/// End the thread if the run is abandoned, such as when a request is cancelled.
+impl Drop for MemoryTracker {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dropping_the_tracker_ends_its_thread() {
+        let tracker = MemoryTracker::start(std::process::id(), Duration::from_millis(5));
+        let stop = Arc::downgrade(&tracker.stop);
+        drop(tracker);
+
+        // The thread holds the last reference
+        let ended = (0..200).any(|_| {
+            thread::sleep(Duration::from_millis(50));
+            stop.upgrade().is_none()
+        });
+        assert!(ended);
+    }
 
     #[test]
     fn peak_memory_is_reported_in_kilobytes() {

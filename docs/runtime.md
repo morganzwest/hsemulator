@@ -29,7 +29,7 @@ hsemulate runtime --listen 127.0.0.1:9000
 ```
 
 ```{warning}
-Anyone with the key can run any code on the machine. Keep the server on `127.0.0.1` or a private network. It has no HTTPS, and it doesn't stop actions that run forever.
+Anyone with the key can run any code on the machine. Keep the server on `127.0.0.1` or a private network. It has no HTTPS, and no time limit: an action that runs forever is only stopped when the client disconnects or the server stops.
 ```
 
 ## Requests
@@ -47,7 +47,7 @@ All except `/health` need your key in a header:
 Authorization: Bearer <HSEMULATE_API_KEY>
 ```
 
-Send JSON with `Content-Type: application/json`, up to 1 MB. The server accepts HTTP/1.1 only.
+Send JSON with `Content-Type: application/json`, up to 1 MB. The server supports HTTP/1.1 only, not HTTP/2. If a proxy or host connects to it, set that connection to HTTP/1.1.
 
 ## `POST /execute`
 
@@ -116,6 +116,8 @@ The code and events are part of the request, so nothing needs to exist on the se
 - `runs` counts every run, across all fixtures and repeats.
 - `outputFields` comes from the last run that produced any.
 - `events` lists what happened in order. The example shows one of them. The kinds are `ExecutionCreated`, `ValidationStarted`, `ExecutionStarted`, `Stdout`, `Stderr` and `ExecutionFinished`. Lines the action logs are `Stdout`, or `Stderr` for `console.error` and `console.warn`.
+
+If the client disconnects before the response, the action is stopped, along with the processes it started. On Linux and macOS, a process that was started in its own session or process group, such as with `detached: true` in Node, keeps running.
 
 With `"mode": "validate"`, `status` is `ValidatedOnly` and `result` is `null`.
 

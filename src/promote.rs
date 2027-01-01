@@ -156,6 +156,18 @@ pub async fn handle(target: String, force: bool, config_path: PathBuf) -> Result
 
     let runtime_to_set = t.runtime.clone(); // optional (force mode does not require runtime)
 
+    let deployed_runtime = flow["actions"][action_index]["runtime"].as_str();
+    if let Some((runtime, date)) = runtime_to_set
+        .as_deref()
+        .or(deployed_runtime)
+        .and_then(|r| Some((r, retirement_date(r)?)))
+    {
+        eprintln!(
+            "WARNING: HubSpot doesn't accept changes to {runtime} actions from {date}.\n\
+            Select a newer version for the action in HubSpot, and delete `runtime` from cicd.yaml if it is set."
+        );
+    }
+
     let updated_flow = build_updated_flow_payload(
         &flow,
         action_index,
@@ -536,6 +548,22 @@ fn runtime_changes(flow: &JsonValue, action_index: usize, wanted: Option<&str>) 
     matches!((deployed, wanted), (Some(d), Some(w)) if d != w)
 }
 
+/// When HubSpot stops accepting changes to actions on this runtime, if announced.
+///
+/// <https://developers.hubspot.com/docs/api-reference/latest/automation/workflow-actions/custom-code-actions>
+fn retirement_date(runtime: &str) -> Option<&'static str> {
+    let runtime = runtime.to_ascii_uppercase();
+    if runtime == "PYTHON39" {
+        return Some("5 January 2027");
+    }
+    let node: u32 = runtime
+        .strip_prefix("NODE")?
+        .trim_end_matches('X')
+        .parse()
+        .ok()?;
+    (node <= 20).then_some("17 November 2026")
+}
+
 fn get_action_source_code(flow: &JsonValue, action_index: usize) -> Result<String> {
     let actions = flow
         .get("actions")
@@ -908,6 +936,17 @@ mod tests {
         assert!(runtime_changes(&flow(), 1, Some("NODE20X")));
         assert!(!runtime_changes(&flow(), 1, Some("NODE18X")));
         assert!(!runtime_changes(&flow(), 1, None));
+    }
+
+    #[test]
+    fn retired_runtimes_are_recognised() {
+        assert_eq!(retirement_date("NODE20X"), Some("17 November 2026"));
+        assert_eq!(retirement_date("NODE18X"), Some("17 November 2026"));
+        assert_eq!(retirement_date("PYTHON39"), Some("5 January 2027"));
+        // Made-up names: HubSpot doesn't document the current ones
+        for other in ["NODE99X", "PYTHON399", "other", ""] {
+            assert_eq!(retirement_date(other), None, "{other}");
+        }
     }
 
     #[test]

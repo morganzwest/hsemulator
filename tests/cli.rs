@@ -67,12 +67,26 @@ fn scaffolded_projects_run_and_test_cleanly() {
     }
 }
 
+/// HubSpot's Node.js 24 doesn't support `callback()`.
+#[test]
+fn scaffolded_js_action_returns_its_result() {
+    let dir = project("js");
+    let action = fs::read_to_string(dir.path().join("actions/action.js")).unwrap();
+    assert!(!action.contains("callback"), "{action}");
+
+    assert!(hsemulate(dir.path(), &["test"]).status.success());
+    let snapshot =
+        fs::read_to_string(dir.path().join("snapshots/action.event.snapshot.json")).unwrap();
+    let snapshot: Value = serde_json::from_str(&snapshot).unwrap();
+    assert_eq!(snapshot["outputFields"]["success"], true, "{snapshot}");
+}
+
 #[test]
 fn scaffolded_assertions_match_the_scaffolded_action() {
     let failing = [
         (
             "js",
-            "exports.main = async (e, cb) => cb({ outputFields: { success: false } });",
+            "exports.main = async () => ({ outputFields: { success: false } });",
         ),
         (
             "python",
@@ -175,7 +189,7 @@ fn snapshot_regressions_fail_test_mode_with_json() {
 
     fs::write(
         dir.path().join("actions/action.js"),
-        "exports.main = async (e, cb) => cb({ outputFields: { success: true, extra: 1 } });",
+        "exports.main = async () => ({ outputFields: { success: true, extra: 1 } });",
     )
     .unwrap();
 
@@ -338,6 +352,7 @@ fn github_workflow_can_be_added_after_cicd_init() {
 
     let out = hsemulate(dir.path(), &["cicd", "init", "js", "action"]);
     assert!(out.status.success(), "{}", stderr(&out));
+    assert!(!stderr(&out).contains("Warning"), "{}", stderr(&out));
     assert!(dir.path().join(".github/workflows/hsemulator.yml").exists());
 }
 
@@ -366,7 +381,7 @@ fn watch_survives_editors_that_replace_files_and_invalid_saves() {
         fs::rename(&temp, dir.path().join(file)).unwrap();
     };
     let action = |text: &str| {
-        format!("exports.main = async (e, cb) => {{ console.log('{text}'); cb({{ outputFields: {{ success: true }} }}); }};")
+        format!("exports.main = async () => {{ console.log('{text}'); return {{ outputFields: {{ success: true }} }}; }};")
     };
 
     let mut steps = vec![("first run", saw("OK"))];

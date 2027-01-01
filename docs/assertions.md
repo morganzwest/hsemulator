@@ -8,7 +8,7 @@ Assertions check specific values in an action's output. If one doesn't match, th
 
 ```json
 {
-  "callback.outputFields.success": { "eq": true },
+  "outputFields.success": { "eq": true },
   "language": { "eq": "node" }
 }
 ```
@@ -23,7 +23,7 @@ For a few checks, you can write them in `config.yaml` instead. Use one or the ot
 
 ```yaml
 assertions:
-  callback.outputFields.success:
+  outputFields.success:
     eq: true
 ```
 
@@ -70,7 +70,7 @@ For items in a list, use `outputFields.items[0].id` or `outputFields.items.0.id`
 
 ```text
 failures:
-- Assertion failed: Assertion failed at 'callback.outputFields.success': expected true, got false
+- Assertion failed: Assertion failed at 'outputFields.success': expected true, got false
 ```
 
 Assertions are checked in alphabetical order of path. Only the first failure in each run is reported, so fix it and run again to see the next.

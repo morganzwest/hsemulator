@@ -4,7 +4,15 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 
 ## Unreleased
 
+### Fixed
+
+- `cicd init` no longer sets `runtime` to `NODE20X` or `PYTHON39`, which HubSpot is retiring, so promoting keeps the version selected in HubSpot. **If your `.hsemulator/cicd.yaml` has one of these, delete the line.** HubSpot stops accepting changes to Python 3.9 actions on 5 January 2027, and stopped for Node.js 20 on 17 November 2026.
+- `init js` creates an action that returns its result, because HubSpot's Node.js 24 doesn't support `callback()`. Actions that use `callback()` still run locally.
+- `cicd init <language> action` no longer warns about a missing target when `runtime` is left out.
+
 ### Changed
+
+- `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version.
 
 - `--help` is clearer, and shows lists and examples on separate lines.
 

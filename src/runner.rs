@@ -894,7 +894,6 @@ fn is_python(language: Option<&str>) -> bool {
 }
 
 fn default_assertions_json(language: Option<&str>) -> &'static str {
-    // JS actions report through callback(), Python actions through their return value
     if is_python(language) {
         r#"{
   "outputFields.success": { "eq": true },
@@ -903,7 +902,7 @@ fn default_assertions_json(language: Option<&str>) -> &'static str {
 "#
     } else {
         r#"{
-  "callback.outputFields.success": { "eq": true },
+  "outputFields.success": { "eq": true },
   "language": { "eq": "node" }
 }
 "#
@@ -979,10 +978,10 @@ fn default_fixture_json() -> &'static str {
 
 fn default_action_js() -> &'static str {
     r##"
-exports.main = async (event, callback) => {
+exports.main = async (event) => {
   try {
     console.log("Event:", JSON.stringify(event, null, 2));
-    callback({ outputFields: { success: true } });
+    return { outputFields: { success: true } };
   } catch (err) {
     console.error(err);
     throw err;

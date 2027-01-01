@@ -160,7 +160,7 @@ This updates an action in HubSpot, like [`hsemulate promote`](cicd-promotion.md)
 | `workflow_id` | Required. |
 | `selector` | Required. A [secret name](cicd-promotion.md#2-identify-the-action) used by exactly one custom code action in the workflow. |
 | `source_code` | Required. |
-| `runtime` | Optional HubSpot runtime to switch to. Leave it out to keep the current one. |
+| `runtime` | Optional. HubSpot's API name for the [version to switch to](cicd-promotion.md#3-select-a-supported-version-in-hubspot). Leave it out to keep the current one. |
 | `force` | Overwrite code hsemulator didn't write. Needed the first time. Default `false`. |
 | `dry_run` | Check everything, but don't update HubSpot. Default `false`. |
 

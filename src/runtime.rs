@@ -79,6 +79,9 @@ pub async fn serve(addr: &str) -> anyhow::Result<()> {
                 }),
         );
 
+    #[cfg(unix)]
+    crate::process::stop_actions_on_exit()?;
+
     let socket: SocketAddr = addr.parse()?;
     let listener = TcpListener::bind(socket).await?;
 

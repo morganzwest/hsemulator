@@ -6,7 +6,7 @@ use serde_json::Value;
 use std::fs;
 use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread::sleep;
 use std::time::Duration;
@@ -415,12 +415,14 @@ fn watch_survives_editors_that_replace_files_and_invalid_saves() {
 struct Server {
     child: Child,
     address: String,
-    _dir: TempDir,
+    dir: TempDir,
 }
 
 impl Server {
     fn spawn(key: Option<&str>, hubspot_url: Option<&str>) -> Self {
         let dir = tempdir().unwrap();
+        let temp = dir.path().join("temp");
+        fs::create_dir(&temp).unwrap();
         let port = TcpListener::bind("127.0.0.1:0")
             .and_then(|listener| listener.local_addr())
             .unwrap()
@@ -432,6 +434,7 @@ impl Server {
             .args(["runtime", "--listen", &address])
             .current_dir(dir.path())
             .env_remove("HSEMULATE_API_KEY")
+            .envs(["TMPDIR", "TEMP", "TMP"].map(|name| (name, &temp)))
             .stdout(Stdio::null())
             .stderr(Stdio::piped());
         if let Some(key) = key {
@@ -444,7 +447,7 @@ impl Server {
         Server {
             child: command.spawn().expect("binary runs"),
             address,
-            _dir: dir,
+            dir,
         }
     }
 
@@ -480,17 +483,88 @@ impl Server {
     }
 
     fn post(&self, path: &str, authorization: Option<&str>, body: &str) -> String {
+        let request = self.post_request(path, authorization, body);
+        String::from_utf8(self.send(request.as_bytes())).unwrap()
+    }
+
+    fn post_request(&self, path: &str, authorization: Option<&str>, body: &str) -> String {
         let authorization = authorization
             .map(|value| format!("Authorization: {value}\r\n"))
             .unwrap_or_default();
-        let request = format!(
+        format!(
             "POST {path} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n{authorization}\
              Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
             self.address,
             body.len()
-        );
-        String::from_utf8(self.send(request.as_bytes())).unwrap()
+        )
     }
+
+    fn execute_request(&self, source: &str) -> String {
+        let body = serde_json::json!({
+            "config": {
+                "version": 1,
+                "action": { "language": "js", "entry": "a.js", "source": source },
+                "fixtures": [{ "name": "f.json", "source": "{}" }]
+            }
+        });
+        self.post_request("/execute", Some("Bearer test-key"), &body.to_string())
+    }
+
+    /// Runs a JavaScript action and returns the JSON response.
+    fn execute(&self, source: &str) -> Value {
+        let reply = self.send(self.execute_request(source).as_bytes());
+        let reply = String::from_utf8(reply).unwrap();
+        assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
+        let (_, body) = reply.split_once("\r\n\r\n").unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    /// Starts an action that never ends, and returns once it and a process it
+    /// started are both running. Each one keeps adding to its own file.
+    fn start_endless_action(&self) -> (TcpStream, [PathBuf; 2]) {
+        let files = ["action", "child"].map(|name| self.dir.path().join(name));
+        // Node stops its own children on Windows, unless they are detached. On
+        // Linux and macOS, detached processes leave the process group.
+        let source = r#"
+            const { spawn } = require("node:child_process");
+            const beat = (file) =>
+              `setInterval(() => require("node:fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`;
+            exports.main = () => {
+              const options = { stdio: "ignore", detached: process.platform === "win32" };
+              spawn(process.execPath, ["-e", beat(CHILD)], options);
+              new Function("require", beat(ACTION))(require);
+              return new Promise(() => {});
+            };
+        "#
+        .replace("ACTION", &serde_json::json!(files[0]).to_string())
+        .replace("CHILD", &serde_json::json!(files[1]).to_string());
+
+        let mut stream = TcpStream::connect(&self.address).unwrap();
+        stream
+            .write_all(self.execute_request(&source).as_bytes())
+            .unwrap();
+
+        let running = (0..200).any(|_| {
+            sleep(Duration::from_millis(100));
+            files.iter().all(|file| file_size(file) > 0)
+        });
+        assert!(running, "the action didn't start");
+        (stream, files)
+    }
+}
+
+fn file_size(path: &Path) -> u64 {
+    fs::metadata(path).map(|file| file.len()).unwrap_or(0)
+}
+
+/// Whether the files stop growing within a few seconds.
+fn stop_growing(files: &[PathBuf]) -> bool {
+    let sizes = || files.iter().map(|file| file_size(file)).collect::<Vec<_>>();
+    (0..10).any(|_| {
+        let before = sizes();
+        sleep(Duration::from_secs(1));
+        sizes() == before
+    })
 }
 
 impl Drop for Server {
@@ -558,6 +632,84 @@ fn runtime_accepts_http1_only() {
         reply.is_empty() || reply.starts_with(b"HTTP/1.1 4"),
         "{reply:?}"
     );
+}
+
+#[test]
+fn runtime_stops_the_action_when_the_client_disconnects() {
+    let server = Server::start("test-key", None);
+    let (client, files) = server.start_endless_action();
+
+    let temp = server.dir.path().join("temp");
+    assert!(fs::read_dir(&temp).unwrap().count() > 0);
+
+    drop(client);
+    assert!(stop_growing(&files), "a process was left running");
+
+    let left: Vec<_> = fs::read_dir(&temp).unwrap().collect();
+    assert!(left.is_empty(), "{left:?}");
+
+    let reply = server.execute("exports.main = async () => ({ outputFields: { a: 1 } });");
+    assert_eq!(reply["summary"]["result"]["ok"], true, "{reply}");
+}
+
+/// Actions don't get the terminal's Ctrl+C, so the server has to stop them.
+#[cfg(unix)]
+#[test]
+fn runtime_stops_actions_when_it_is_stopped() {
+    use std::os::unix::process::ExitStatusExt;
+
+    for (name, number) in [("INT", 2), ("TERM", 15)] {
+        let mut server = Server::start("test-key", None);
+        let (_client, files) = server.start_endless_action();
+
+        let sent = Command::new("kill")
+            .args(["-s", name, &server.child.id().to_string()])
+            .status()
+            .unwrap();
+        assert!(sent.success());
+
+        let status = (0..100).find_map(|_| {
+            sleep(Duration::from_millis(100));
+            server.child.try_wait().unwrap()
+        });
+        let status = status.unwrap_or_else(|| panic!("SIG{name} didn't stop the server"));
+        assert_eq!(status.signal(), Some(number));
+        assert!(stop_growing(&files), "SIG{name} left a process running");
+    }
+}
+
+#[test]
+fn runtime_keeps_the_result_and_every_log_line() {
+    let server = Server::start("test-key", None);
+
+    // The child process logs after the action itself has ended
+    let reply = server.execute(
+        r#"
+        const { spawn } = require("node:child_process");
+        exports.main = async () => {
+          process.stderr.write(Buffer.from([0x61, 0xff, 0x62, 0x0a]));
+          console.log("valid");
+          const late = `setTimeout(() => console.error("late"), 1000)`;
+          spawn(process.execPath, ["-e", late], {
+            stdio: ["ignore", "ignore", "inherit"],
+            detached: true,
+          }).unref();
+          return { outputFields: { a: 1 } };
+        };
+        "#,
+    );
+
+    let result = &reply["summary"]["result"];
+    assert_eq!(result["ok"], true, "{reply}");
+    assert_eq!(result["outputFields"]["a"], 1, "{reply}");
+
+    let logs: Vec<_> = reply["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|event| event["message"].as_str())
+        .collect();
+    assert_eq!(logs, ["a\u{fffd}b", "valid", "late"]);
 }
 
 /// Promotion against a local stand-in for HubSpot. Release builds can't be

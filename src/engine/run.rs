@@ -46,9 +46,12 @@ pub async fn run_execution(
 }
 
 /// HTTP / inline execution
+///
+/// The request can lower `server_timeout_ms`, but not raise it. 0 means no limit.
 pub async fn run_inline_execution(
     inline: InlineConfig,
     mode: ExecutionMode,
+    server_timeout_ms: u64,
 ) -> Result<(ExecutionSummary, CollectingEventSink)> {
     let mut sink = CollectingEventSink::new();
     let execution_id = ExecutionId::new();
@@ -75,7 +78,7 @@ pub async fn run_inline_execution(
     }
 
     // convert inline → standard Config
-    let cfg = inline.into_config(root);
+    let cfg = inline.into_config(root, server_timeout_ms);
 
     let result = execute_action(cfg, execution_id.clone(), &mut sink).await?;
     Ok((ExecutionSummary::executed(execution_id, result), sink))

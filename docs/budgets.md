@@ -25,9 +25,9 @@ failures:
 - Budget failed: Duration budget exceeded: 742ms (budget 500ms)
 ```
 
-If a run is over both limits, only the time limit is reported. Fix that first, then run again to check memory.
+If a run is over both budgets, only the time budget is reported. Fix that first, then run again to check memory.
 
-A budget is **not a timeout**. It is checked after the action finishes, so it won't stop an action that never ends.
+A budget is checked after the action ends, so it doesn't stop a slow action. The separate [time limit](running-actions.md#time-limit) does that, after 60 seconds by default. Keep `timeout_ms` above `budgets.duration_ms`, or runs are stopped before they reach the budget.
 
 ## What is measured
 

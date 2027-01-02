@@ -5,10 +5,10 @@ use crate::cicd;
 use crate::cli::{Cli, Command};
 use crate::config::{Assertion, Budgets, Config, Mode, OutputMode};
 use crate::engine;
-use crate::engine::execute::{for_each_log_line, read_result, spawn_action};
-use crate::metrics::{InvocationMetrics, MemoryTracker};
+use crate::metrics::InvocationMetrics;
+use crate::process::ActionProcess;
 use crate::promote;
-use crate::shim::{action_failure, fail_if_crashed, strip_log_prefix, take_reported_rss_kb};
+use crate::shim::{action_failure, strip_log_prefix};
 use crate::snapshot::{compare_snapshot, load_snapshot, snapshot_path, write_snapshot};
 use crate::util::{canonical_path, ensure_dir, read_to_string, snapshot_key};
 
@@ -20,9 +20,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
-use std::time::{Duration, Instant};
-use tempfile::tempdir;
-use tokio::process::{ChildStderr, ChildStdout};
+use std::time::Duration;
 
 #[derive(Debug)]
 pub(crate) struct ExecSummary {
@@ -61,7 +59,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     match cli.command {
         Command::Init { language } => init_scaffold(language),
 
-        Command::Runtime { listen } => crate::runtime::serve(&listen).await,
+        Command::Runtime { listen, timeout } => crate::runtime::serve(&listen, timeout).await,
 
         Command::Validate { config } => {
             let cfg = Config::load(&config)?;
@@ -86,7 +84,11 @@ pub async fn run(cli: Cli) -> Result<()> {
             config,
         } => promote::handle(target, force, config).await,
 
-        Command::Test { config } => run_test_mode(config).await,
+        Command::Test { config } => {
+            #[cfg(unix)]
+            crate::process::stop_actions_on_exit()?;
+            run_test_mode(config).await
+        }
 
         Command::Run {
             config,
@@ -96,9 +98,13 @@ pub async fn run(cli: Cli) -> Result<()> {
             snapshot,
             watch,
             repeat,
+            timeout,
             budget_time,
             budget_mem,
         } => {
+            #[cfg(unix)]
+            crate::process::stop_actions_on_exit()?;
+
             let load = || -> Result<Config> {
                 let mut cfg = Config::load(&config)?;
 
@@ -116,6 +122,9 @@ pub async fn run(cli: Cli) -> Result<()> {
                 cfg.watch |= watch;
                 if let Some(r) = repeat {
                     cfg.repeat = r;
+                }
+                if let Some(ms) = timeout {
+                    cfg.timeout_ms = ms;
                 }
                 if budget_time.is_some() || budget_mem.is_some() {
                     cfg.budgets = Some(resolve_budgets(
@@ -589,46 +598,16 @@ async fn invoke_once(
     action_file: &Path,
     event: &Value,
 ) -> Result<(Value, InvocationMetrics)> {
-    let tmp = tempdir().context("Failed to create temp dir")?;
-
-    let start = Instant::now();
-    let mut child = spawn_action(cfg, action_file, event, tmp.path(), |command| {
-        command.spawn()
-    })?;
-
-    let stdout = child.stdout.take().context("Failed to capture stdout")?;
-    let stderr = child.stderr.take().context("Failed to capture stderr")?;
-    let logs = tokio::spawn(forward_logs(stdout, stderr));
-
-    let pid = child.id().context("Failed to get child PID")?;
-    let mem = MemoryTracker::start(pid, Duration::from_millis(20));
-
-    let status = child
-        .wait()
-        .await
-        .context("Failed while waiting for action to complete")?;
-
-    let duration_ms = start.elapsed().as_millis();
-    let max_rss_kb = mem.stop_and_take();
-    let _ = logs.await;
-
-    let mut parsed = read_result(tmp.path(), status);
-    let max_rss_kb = max_rss_kb.max(take_reported_rss_kb(&mut parsed));
-    fail_if_crashed(&mut parsed, status);
-
-    Ok((
-        parsed,
-        InvocationMetrics {
-            duration_ms,
-            max_rss_kb,
-        },
-    ))
-}
-
-/// Stream action logs to the terminal as they arrive, without internal tags.
-async fn forward_logs(stdout: ChildStdout, stderr: ChildStderr) {
+    // Without a time limit, the action can be used interactively
+    let start = if cfg.timeout_ms == 0 {
+        ActionProcess::spawn_interactive
+    } else {
+        ActionProcess::spawn
+    };
+    // Show logs as they arrive, without internal tags
     let show = |line: &str| eprintln!("{}", strip_log_prefix(line));
-    let _ = for_each_log_line(stdout, stderr, show).await;
+
+    engine::execute::invoke_once(cfg, action_file, event, start, show).await
 }
 
 /* ---------------- utilities ---------------- */

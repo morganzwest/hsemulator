@@ -20,8 +20,15 @@ This project follows [Semantic Versioning](https://semver.org). Releases before 
 - HTTP runtime: a log line that isn't valid UTF-8 no longer makes the request fail. The invalid bytes are replaced, as in `hsemulate run`.
 - Files saved as "UTF-8 with BOM", as some Windows tools do, now work. JSON and YAML files with a byte order mark were refused, and a promoted Python action with one failed in HubSpot, although its tests passed. Promoting again repairs it. **If your action file has a byte order mark, run `hsemulate test` once more before you promote.**
 
+### Added
+
+- `timeout_ms` in `config.yaml`, and `--timeout <ms>` for `hsemulate run` and `hsemulate runtime`, set how long a run may take. An `/execute` request can lower the server's limit with `config.timeout_ms`.
+
 ### Changed
 
+- **A run that takes longer than 60 seconds is now stopped and counts as failed**, in `run`, `test` and the HTTP runtime. There used to be no limit, so an action that never finished blocked everything after it. Its logs are kept, and the processes it started are stopped too. **If your runs need longer, set `timeout_ms` in `config.yaml` to a higher number of milliseconds, or to `0` for no limit. For the HTTP runtime, start the server with `--timeout`.**
+- `run` and `test`: while there is a time limit, an action's standard input is empty. To use a debugger that reads what you type, such as Python's `breakpoint()`, run with `--timeout 0`.
+- HTTP runtime: `max_duration_ms` no longer includes the wait for processes that an action left running.
 - `promote` warns when HubSpot has retired, or is about to retire, the action's Node or Python version, even if the action is already up to date.
 - **`promote` and the HTTP runtime's `/promote` stop if the action's code was edited in HubSpot since the last promotion.** The edit used to be overwritten without a warning, or reported as "already up to date" if the local code hadn't changed. A CI job that promotes such an action now fails until you copy the edit into your local file, or promote once with `--force` (`"force": true` over HTTP). Actions promoted by earlier versions are checked too.
 - HTTP runtime: the `/promote` response has a `warning` when `force` replaces code that hsemulator didn't write.

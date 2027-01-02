@@ -8,8 +8,10 @@ use crate::config::{Action, ActionType, Config, Mode, OutputConfig, Runtime, Sna
 impl InlineConfig {
     /// Convert an InlineConfig into a filesystem-backed Config
     /// after files have been materialised into `root`.
-    pub fn into_config(self, root: &Path) -> Config {
+    pub fn into_config(self, root: &Path, server_timeout_ms: u64) -> Config {
         Config {
+            timeout_ms: lower_timeout(server_timeout_ms, self.timeout_ms),
+
             action: Some(Action {
                 action_type: match self.action.language {
                     InlineLanguage::Js => ActionType::Js,
@@ -70,6 +72,10 @@ pub struct InlineConfig {
 
     #[serde(default = "default_repeat")]
     pub repeat: u32,
+
+    /// Can lower the server's time limit, but not raise it or turn it off.
+    #[serde(default)]
+    pub timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -127,4 +133,29 @@ fn default_python() -> String {
 
 fn default_repeat() -> u32 {
     1
+}
+
+/// The lower of the two time limits, where 0 means no limit.
+fn lower_timeout(server: u64, request: Option<u64>) -> u64 {
+    match request {
+        Some(request) if request > 0 && (server == 0 || request < server) => request,
+        _ => server,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_can_only_lower_the_time_limit() {
+        assert_eq!(lower_timeout(1000, None), 1000);
+        assert_eq!(lower_timeout(1000, Some(10)), 10);
+        assert_eq!(lower_timeout(1000, Some(5000)), 1000);
+        assert_eq!(lower_timeout(1000, Some(0)), 1000);
+
+        // The server has no limit
+        assert_eq!(lower_timeout(0, None), 0);
+        assert_eq!(lower_timeout(0, Some(10)), 10);
+    }
 }

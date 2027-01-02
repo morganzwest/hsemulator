@@ -53,6 +53,71 @@ fn project_with_action(language: &str, source: &str) -> TempDir {
     dir
 }
 
+/// Like `hsemulate`, but fails the test if the command doesn't end by itself.
+fn hsemulate_that_must_end(dir: &Path, args: &[&str]) -> Output {
+    // Files, because a process that is left running could keep a pipe open
+    let [out, err] = ["stdout.log", "stderr.log"].map(|name| dir.join(name));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hsemulate"))
+        .args(args)
+        .current_dir(dir)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&out).unwrap())
+        .stderr(fs::File::create(&err).unwrap())
+        .spawn()
+        .expect("binary runs");
+
+    let status = (0..400).find_map(|_| {
+        sleep(Duration::from_millis(100));
+        child.try_wait().unwrap()
+    });
+    if status.is_none() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let [stdout, stderr] = [out, err].map(|file| fs::read(file).unwrap());
+    let status = status.unwrap_or_else(|| {
+        let logs = String::from_utf8_lossy(&stderr);
+        panic!("{args:?} didn't end: {logs}")
+    });
+    Output {
+        status,
+        stdout,
+        stderr,
+    }
+}
+
+/// An action that never ends, and the files that it and a process it started
+/// keep adding to while they run.
+fn endless_action(dir: &Path) -> (String, [PathBuf; 2]) {
+    let files = ["action", "child"].map(|name| dir.join(name));
+    // Node stops its own children on Windows, unless they are detached. On
+    // Linux and macOS, detached processes leave the process group.
+    let source = r#"
+        const { spawn } = require("node:child_process");
+        const beat = (file) =>
+          `setInterval(() => require("node:fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`;
+        exports.main = () => {
+          const options = { stdio: ["ignore", "inherit", "inherit"], detached: process.platform === "win32" };
+          spawn(process.execPath, ["-e", beat(CHILD)], options);
+          new Function("require", beat(ACTION))(require);
+          return new Promise(() => {});
+        };
+    "#
+    .replace("ACTION", &serde_json::json!(files[0]).to_string())
+    .replace("CHILD", &serde_json::json!(files[1]).to_string());
+    (source, files)
+}
+
+/// Waits until an endless action and the process it started are both running.
+fn wait_until_running(files: &[PathBuf]) {
+    let running = (0..200).any(|_| {
+        sleep(Duration::from_millis(100));
+        files.iter().all(|file| file_size(file) > 0)
+    });
+    assert!(running, "the action didn't start");
+}
+
 /// Saves a file again as "UTF-8 with BOM", as some Windows tools do.
 fn add_byte_order_mark(path: &Path) {
     let text = fs::read_to_string(path).unwrap();
@@ -389,6 +454,182 @@ fn later_fixtures_run_after_an_action_ends_without_a_result() {
 }
 
 #[test]
+fn runs_are_stopped_at_the_time_limit() {
+    let cases = [
+        (
+            "js",
+            "exports.main = async () => { console.log('so far'); setInterval(() => {}, 1000); return { outputFields: { a: 1 } }; };",
+            "had returned its result",
+        ),
+        (
+            "js",
+            "exports.main = async () => { setInterval(() => {}, 1000); console.log('so far'); throw new Error('boom'); };",
+            "had already failed: boom",
+        ),
+        (
+            "js",
+            "exports.main = async () => { require('node:fs').writeSync(2, 'so far'); while (true) {} };",
+            "before the action returned a result",
+        ),
+        (
+            "python",
+            "def main(event):\n    print('so far')\n    while True:\n        pass\n",
+            "before the action returned a result",
+        ),
+    ];
+
+    std::thread::scope(|scope| {
+        for (language, source, expected) in cases {
+            scope.spawn(move || {
+                let dir = project_with_action(language, source);
+                let out = hsemulate_that_must_end(dir.path(), &["run", "--timeout", "5000"]);
+
+                assert_eq!(out.status.code(), Some(1), "{source}");
+                for text in ["Stopped after 5000 ms", expected, "so far"] {
+                    assert!(
+                        terminal(&out).contains(text),
+                        "{source}: missing {text}: {}",
+                        terminal(&out)
+                    );
+                }
+                assert!(!dir.path().join("snapshots").exists(), "{source}");
+            });
+        }
+    });
+}
+
+/// The child process shares the action's output, which must not delay the end.
+#[test]
+fn a_stopped_run_leaves_no_processes_behind() {
+    let dir = project("js");
+    let (source, files) = endless_action(dir.path());
+    fs::write(dir.path().join("actions/action.js"), source).unwrap();
+
+    let out = hsemulate_that_must_end(dir.path(), &["run", "--timeout", "5000"]);
+    assert_eq!(out.status.code(), Some(1), "{}", terminal(&out));
+    assert!(
+        terminal(&out).contains("Stopped after 5000 ms"),
+        "{}",
+        terminal(&out)
+    );
+    assert!(
+        files.iter().all(|file| file_size(file) > 0),
+        "the action didn't start: {}",
+        terminal(&out)
+    );
+    assert!(stop_growing(&files), "a process was left running");
+}
+
+#[test]
+fn processes_left_running_do_not_count_as_the_actions_time() {
+    let source = r#"
+        const { spawn } = require("node:child_process");
+        exports.main = async () => {
+          spawn(process.execPath, ["-e", "setTimeout(() => console.log('late'), 8000)"], {
+            stdio: ["ignore", "inherit", "inherit"],
+            detached: true,
+          }).unref();
+          return { outputFields: { a: 1 } };
+        };
+    "#;
+    let dir = project_with_action("js", source);
+    let out = hsemulate_that_must_end(dir.path(), &["run", "--budget-time", "7000"]);
+    assert!(out.status.success(), "{}", terminal(&out));
+    assert!(stderr(&out).contains("late"), "{}", terminal(&out));
+}
+
+/// Actions don't get the terminal's Ctrl+C, so hsemulate has to stop them.
+#[cfg(unix)]
+#[test]
+fn stopping_a_run_stops_the_action() {
+    let dir = project("js");
+    let (source, files) = endless_action(dir.path());
+    fs::write(dir.path().join("actions/action.js"), source).unwrap();
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_hsemulate"))
+        .arg("run")
+        .current_dir(dir.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    wait_until_running(&files);
+
+    let sent = Command::new("kill")
+        .args(["-s", "INT", &child.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(sent.success());
+
+    let ended = (0..100).any(|_| {
+        sleep(Duration::from_millis(100));
+        child.try_wait().unwrap().is_some()
+    });
+    if !ended {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    assert!(ended, "SIGINT didn't stop hsemulate");
+    assert!(stop_growing(&files), "a process was left running");
+}
+
+#[test]
+fn the_time_limit_can_be_turned_off() {
+    let source = "exports.main = async () => { await new Promise((done) => setTimeout(done, 3000)); return { outputFields: { a: 1 } }; };";
+    let dir = project_with_action("js", source);
+    let config = dir.path().join("config.yaml");
+    let text = fs::read_to_string(&config).unwrap();
+    fs::write(&config, format!("{text}\ntimeout_ms: 1000\n")).unwrap();
+
+    let out = hsemulate_that_must_end(dir.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1), "{}", terminal(&out));
+    assert!(
+        terminal(&out).contains("Stopped after 1000 ms"),
+        "{}",
+        terminal(&out)
+    );
+
+    let out = hsemulate_that_must_end(dir.path(), &["run", "--timeout", "0"]);
+    assert!(out.status.success(), "{}", terminal(&out));
+}
+
+#[test]
+fn test_mode_goes_on_after_a_run_is_stopped() {
+    let dir = tempdir().unwrap();
+    let projects = [
+        ("a-stuck", "while (true) {}"),
+        ("b-fine", "return { outputFields: { a: 1 } };"),
+    ];
+    for (name, body) in projects {
+        let folder = dir.path().join(name);
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("event.json"), "{}").unwrap();
+        fs::write(
+            folder.join("action.js"),
+            format!("exports.main = async () => {{ {body} }};"),
+        )
+        .unwrap();
+        fs::write(
+            folder.join("config.yaml"),
+            format!(
+                "version: 1\naction: {{ type: js, entry: {name}/action.js }}\n\
+                 fixtures: [{name}/event.json]\ntimeout_ms: 5000\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    let out = hsemulate_that_must_end(dir.path(), &["test"]);
+    assert_eq!(out.status.code(), Some(1), "{}", terminal(&out));
+    let result: Value = serde_json::from_str(&stdout(&out)).expect("test prints JSON only");
+    assert_eq!(result["ok"], false, "{result}");
+
+    let failure = result["results"][0]["failures"][0].as_str().unwrap();
+    assert!(failure.contains("Stopped after 5000 ms"), "{result}");
+    assert_eq!(result["results"][1]["ok"], true, "{result}");
+}
+
+#[test]
 fn memory_budget_accepts_realistic_limits_and_rejects_tiny_ones() {
     let dir = project("js");
 
@@ -641,7 +882,7 @@ struct Server {
 }
 
 impl Server {
-    fn spawn(key: Option<&str>, hubspot_url: Option<&str>) -> Self {
+    fn spawn(key: Option<&str>, hubspot_url: Option<&str>, args: &[&str]) -> Self {
         let dir = tempdir().unwrap();
         let temp = dir.path().join("temp");
         fs::create_dir(&temp).unwrap();
@@ -654,6 +895,7 @@ impl Server {
         let mut command = Command::new(env!("CARGO_BIN_EXE_hsemulate"));
         command
             .args(["runtime", "--listen", &address])
+            .args(args)
             .current_dir(dir.path())
             .env_remove("HSEMULATE_API_KEY")
             .envs(["TMPDIR", "TEMP", "TMP"].map(|name| (name, &temp)))
@@ -674,7 +916,11 @@ impl Server {
     }
 
     fn start(key: &str, hubspot_url: Option<&str>) -> Self {
-        let server = Self::spawn(Some(key), hubspot_url);
+        Self::start_with(key, hubspot_url, &[])
+    }
+
+    fn start_with(key: &str, hubspot_url: Option<&str>, args: &[&str]) -> Self {
+        let server = Self::spawn(Some(key), hubspot_url, args);
         let ready = (0..100).any(|_| {
             sleep(Duration::from_millis(100));
             TcpStream::connect(&server.address).is_ok()
@@ -722,19 +968,30 @@ impl Server {
     }
 
     fn execute_request(&self, source: &str) -> String {
-        let body = serde_json::json!({
+        self.execute_request_with(source, serde_json::json!({}))
+    }
+
+    /// `options` are added to the request's `config`.
+    fn execute_request_with(&self, source: &str, options: Value) -> String {
+        let mut body = serde_json::json!({
             "config": {
                 "version": 1,
                 "action": { "language": "js", "entry": "a.js", "source": source },
                 "fixtures": [{ "name": "f.json", "source": "{}" }]
             }
         });
+        let config = body["config"].as_object_mut().unwrap();
+        config.extend(options.as_object().unwrap().clone());
         self.post_request("/execute", Some("Bearer test-key"), &body.to_string())
     }
 
     /// Runs a JavaScript action and returns the JSON response.
     fn execute(&self, source: &str) -> Value {
-        let reply = self.send(self.execute_request(source).as_bytes());
+        self.execute_with(source, serde_json::json!({}))
+    }
+
+    fn execute_with(&self, source: &str, options: Value) -> Value {
+        let reply = self.send(self.execute_request_with(source, options).as_bytes());
         let reply = String::from_utf8(reply).unwrap();
         assert!(reply.starts_with("HTTP/1.1 200"), "{reply}");
         let (_, body) = reply.split_once("\r\n\r\n").unwrap();
@@ -744,33 +1001,12 @@ impl Server {
     /// Starts an action that never ends, and returns once it and a process it
     /// started are both running. Each one keeps adding to its own file.
     fn start_endless_action(&self) -> (TcpStream, [PathBuf; 2]) {
-        let files = ["action", "child"].map(|name| self.dir.path().join(name));
-        // Node stops its own children on Windows, unless they are detached. On
-        // Linux and macOS, detached processes leave the process group.
-        let source = r#"
-            const { spawn } = require("node:child_process");
-            const beat = (file) =>
-              `setInterval(() => require("node:fs").appendFileSync(${JSON.stringify(file)}, "."), 50)`;
-            exports.main = () => {
-              const options = { stdio: "ignore", detached: process.platform === "win32" };
-              spawn(process.execPath, ["-e", beat(CHILD)], options);
-              new Function("require", beat(ACTION))(require);
-              return new Promise(() => {});
-            };
-        "#
-        .replace("ACTION", &serde_json::json!(files[0]).to_string())
-        .replace("CHILD", &serde_json::json!(files[1]).to_string());
-
+        let (source, files) = endless_action(self.dir.path());
         let mut stream = TcpStream::connect(&self.address).unwrap();
         stream
             .write_all(self.execute_request(&source).as_bytes())
             .unwrap();
-
-        let running = (0..200).any(|_| {
-            sleep(Duration::from_millis(100));
-            files.iter().all(|file| file_size(file) > 0)
-        });
-        assert!(running, "the action didn't start");
+        wait_until_running(&files);
         (stream, files)
     }
 }
@@ -808,7 +1044,7 @@ impl Drop for Server {
 #[test]
 fn runtime_needs_a_key_to_start() {
     for key in [None, Some(""), Some("  ")] {
-        let mut server = Server::spawn(key, None);
+        let mut server = Server::spawn(key, None, &[]);
         let status = (0..100).find_map(|_| {
             sleep(Duration::from_millis(100));
             server.child.try_wait().unwrap()
@@ -990,6 +1226,35 @@ fn runtime_reports_an_action_that_ends_without_a_result() {
     let failure = result["failures"][0].as_str().unwrap();
     assert!(failure.contains("ended without a result"), "{failure}");
     assert_eq!(log_lines(&reply), ["before"]);
+}
+
+#[test]
+fn runtime_stops_runs_at_the_lower_time_limit() {
+    let server = Server::start_with("test-key", None, &["--timeout", "5000"]);
+    let source = r#"
+        exports.main = async () => {
+          console.log("so far");
+          process.stderr.write("unfinished line");
+          await new Promise(() => setInterval(() => {}, 50));
+        };
+    "#;
+
+    // A request can't raise the limit or turn it off
+    for (timeout_ms, expected) in [(600_000, 5000), (0, 5000), (1000, 1000)] {
+        let options = serde_json::json!({ "timeout_ms": timeout_ms });
+        let reply = server.execute_with(source, options);
+
+        let result = &reply["summary"]["result"];
+        assert_eq!(result["ok"], false, "{reply}");
+        let failure = result["failures"][0].as_str().unwrap();
+        let expected_text = format!("Stopped after {expected} ms");
+        assert!(failure.contains(&expected_text), "{failure}");
+
+        // Node may not have started yet at the lowest limit
+        if expected == 5000 {
+            assert_eq!(log_lines(&reply), ["so far", "unfinished line"]);
+        }
+    }
 }
 
 /// Promotion against a local stand-in for HubSpot. Release builds can't be

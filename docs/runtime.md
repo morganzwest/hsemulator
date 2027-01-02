@@ -29,8 +29,18 @@ hsemulate runtime --listen 127.0.0.1:9000
 ```
 
 ```{warning}
-Anyone with the key can run any code on the machine. Keep the server on `127.0.0.1` or a private network. It has no HTTPS, and no time limit: an action that runs forever is only stopped when the client disconnects or the server stops.
+Anyone with the key can run any code on the machine. Keep the server on `127.0.0.1` or a private network. It has no HTTPS.
 ```
+
+### Time limit
+
+The server stops a run that takes longer than 60 seconds. To change that, give a limit in milliseconds, or `0` for no limit:
+
+```bash
+hsemulate runtime --timeout 30000
+```
+
+A request can set a lower limit with `config.timeout_ms`, but can't raise the server's limit or turn it off. The limit applies to each run separately, so a request with several fixtures or repeats can take longer in total.
 
 ## Requests
 
@@ -82,6 +92,7 @@ The code and events are part of the request, so nothing needs to exist on the se
 | `config.version` | Required. Always `1`. |
 | `config.action` | `language` is `js` or `python`. `entry` is a file name with a matching extension. `source` is the code. |
 | `config.fixtures` | At least one. `source` is the event as a JSON **string**. |
+| `config.timeout_ms` | Optional. Lowers the server's [time limit](#time-limit) for this request. A higher value, or `0`, has no effect. |
 | `config.env`, `config.runtime`, `config.repeat` | Optional. They work as in [`config.yaml`](configuration.md). |
 
 ### Response
@@ -112,12 +123,12 @@ The code and events are part of the request, so nothing needs to exist on the se
 }
 ```
 
-- `ok` is `false` if any run failed, and `failures` says why. The status is still `200`, including when the code has a syntax error.
+- `ok` is `false` if any run failed, and `failures` says why. The status is still `200`, including when the code has a syntax error or a run was stopped at the [time limit](#time-limit). `events` then has the logs so far.
 - `runs` counts every run, across all fixtures and repeats.
 - `outputFields` comes from the last run that produced any.
 - `events` lists what happened in order. The example shows one of them. The kinds are `ExecutionCreated`, `ValidationStarted`, `ExecutionStarted`, `Stdout`, `Stderr` and `ExecutionFinished`. Lines the action logs are `Stdout`, or `Stderr` for `console.error` and `console.warn`. Lines printed by programs it starts are `Stdout`.
 
-If the client disconnects before the response, the action is stopped, along with the processes it started. On Linux and macOS, a process that was started in its own session or process group, such as with `detached: true` in Node, keeps running.
+If the client disconnects before the response, or a run reaches the time limit, the action is stopped, along with the processes it started. On Linux and macOS, a process that was started in its own session or process group, such as with `detached: true` in Node, keeps running.
 
 With `"mode": "validate"`, `status` is `ValidatedOnly` and `result` is `null`.
 

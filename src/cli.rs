@@ -1,5 +1,6 @@
 // src/cli.rs
 
+use crate::config::DEFAULT_TIMEOUT_MS;
 use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -99,7 +100,13 @@ pub enum Command {
         #[arg(long)]
         repeat: Option<u32>,
 
-        /// Fail runs that take longer than this (milliseconds)
+        /// Stop runs that take longer than this (milliseconds, 0 for no limit)
+        ///
+        /// Replaces timeout_ms in config.yaml, which is 60000 if not set.
+        #[arg(long, value_name = "MS")]
+        timeout: Option<u64>,
+
+        /// Fail runs that take longer than this, once they end (milliseconds)
         #[arg(long)]
         budget_time: Option<u64>,
 
@@ -144,6 +151,13 @@ pub enum Command {
         /// IP address and port to listen on
         #[arg(long, default_value = "127.0.0.1:8080")]
         listen: String,
+
+        /// Stop runs that take longer than this (milliseconds, 0 for no limit)
+        ///
+        /// A request can set a lower limit with config.timeout_ms, but not a
+        /// higher one.
+        #[arg(long, value_name = "MS", default_value_t = DEFAULT_TIMEOUT_MS)]
+        timeout: u64,
     },
 
     /// Set up deployment to HubSpot

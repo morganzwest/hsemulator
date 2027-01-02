@@ -30,6 +30,7 @@ fixtures:
 | `assertions_file` | none | A JSON file of checks. Use this or `assertions`, not both. |
 | `snapshots.enabled` | `false` | Compare output with saved [snapshots](snapshots.md). `hsemulate init` turns this on. |
 | `snapshots.ignore` | none | Accepted, but has **no effect yet**. |
+| `timeout_ms` | `60000` | Stop a run that takes longer than this. `0` means no limit. See [Time limit](running-actions.md#time-limit). |
 | `budgets.duration_ms` | none | Fail runs slower than this. See [Budgets](budgets.md). |
 | `budgets.memory_mb` | none | Fail runs that use more memory than this. |
 | `repeat` | `1` | Runs per fixture, to find [flaky actions](running-actions.md#repeat-runs). |
